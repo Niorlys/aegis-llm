@@ -1,0 +1,26 @@
+"""Assembles the gateway from its configuration and adapters."""
+
+from collections.abc import Mapping
+
+from aegis_llm.config import GatewayConfig
+from aegis_llm.executor import Executor
+from aegis_llm.orchestrator import Orchestrator
+from aegis_llm.providers.base import LLMProvider
+from aegis_llm.router import Router
+
+
+def build_gateway(
+    config: GatewayConfig, providers: Mapping[str, LLMProvider]
+) -> Orchestrator:
+    """Connect the components. `providers` is keyed by deployment ID.
+
+    Raise `ValueError` if a configured deployment has no adapter, so the mistake
+    surfaces at startup instead of during a request.
+    """
+    if missing := {d.id for d in config.deployments} - providers.keys():
+        raise ValueError(f"Deployments without a provider adapter: {sorted(missing)}")
+    return Orchestrator(
+        Router(config),
+        Executor(providers, config.attempt_timeout_seconds),
+        config.request_timeout_seconds,
+    )
