@@ -1,9 +1,10 @@
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from aegis_llm.config import GatewayConfig
+from aegis_llm.config import DEFAULT_CONFIG_PATH, GatewayConfig, load_config
 from aegis_llm.models import (
     MAX_OUTPUT_TOKENS,
     MAX_PROMPT_CHARACTERS,
@@ -27,8 +28,29 @@ def raw_config() -> dict[str, Any]:
                 ],
             }
         ],
-        "routes": {"chat": ["primary"]},
+        "routes": {"chat": {"description": "Chat", "deployments": ["primary"]}},
     }
+
+
+def route(deployments: list[str]) -> dict[str, Any]:
+    return {"routes": {"chat": {"description": "Chat", "deployments": deployments}}}
+
+
+def test_the_starter_configuration_is_valid() -> None:
+    settings = load_config(Path(DEFAULT_CONFIG_PATH))
+
+    assert settings.routes
+
+
+@pytest.mark.parametrize("credential", ["AEGIS_CONFIG", "GEMINI_API_KEY"])
+def test_rejects_a_credential_that_is_not_a_key_for_the_provider(
+    credential: str,
+) -> None:
+    raw = raw_config()
+    raw["deployments"][0]["credential"] = credential
+
+    with pytest.raises(ValidationError, match="not an API key for openai"):
+        GatewayConfig.model_validate(raw)
 
 
 def test_parses_plain_data() -> None:
@@ -41,9 +63,9 @@ def test_parses_plain_data() -> None:
 @pytest.mark.parametrize(
     ("override", "message"),
     [
-        ({"routes": {"chat": ["missing"]}}, "unknown deployments"),
-        ({"routes": {"chat": ["primary", "primary"]}}, "repeats deployments"),
-        ({"routes": {"chat": []}}, "at least 1 item"),
+        (route(["missing"]), "unknown deployments"),
+        (route(["primary", "primary"]), "repeats deployments"),
+        (route([]), "at least 1 item"),
         ({"deployments": raw_config()["deployments"] * 2}, "Duplicate deployment IDs"),
         (
             {"attempt_timeout_seconds": 5, "request_timeout_seconds": 5},

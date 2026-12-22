@@ -33,9 +33,7 @@ class Orchestrator:
         deadline = asyncio.get_running_loop().time() + self._request_timeout_seconds
         if request.delivery_mode != DeliveryMode.SINGLE:
             # Remove once streaming ships in milestone 2.
-            raise GatewayError(
-                ErrorKind.UNSUPPORTED_CAPABILITY, "Streaming is not available yet."
-            )
+            raise GatewayError(ErrorKind.UNSUPPORTED_CAPABILITY)
 
         last_error: GatewayError | None = None
         for deployment in self._router.select(request):
@@ -45,7 +43,4 @@ class Orchestrator:
                 if error.kind not in _FALLBACK_KINDS:
                     raise
                 last_error = error
-        raise GatewayError(
-            ErrorKind.ALL_DEPLOYMENTS_FAILED,
-            "No deployment for the requested model is currently available.",
-        ) from last_error
+        raise GatewayError(ErrorKind.ALL_DEPLOYMENTS_FAILED) from last_error

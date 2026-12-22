@@ -47,9 +47,7 @@ class Executor:
             if now >= deadline or (scope.expired() and deadline <= attempt_end):
                 return _deadline_exceeded()
             if now >= attempt_end or scope.expired():
-                return GatewayError(
-                    ErrorKind.TIMEOUT, "The provider took too long to respond."
-                )
+                return GatewayError(ErrorKind.TIMEOUT)
             return None
 
         try:
@@ -60,13 +58,11 @@ class Executor:
                 raise late from exc
             if isinstance(exc, GatewayError):
                 raise
-            raise GatewayError(
-                ErrorKind.INTERNAL, "The gateway failed unexpectedly."
-            ) from exc
+            raise GatewayError(ErrorKind.INTERNAL) from exc
         if late := overrun():
             raise late
         return result
 
 
 def _deadline_exceeded() -> GatewayError:
-    return GatewayError(ErrorKind.DEADLINE_EXCEEDED, "The request ran out of time.")
+    return GatewayError(ErrorKind.DEADLINE_EXCEEDED)

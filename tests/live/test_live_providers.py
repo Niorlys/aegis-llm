@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from aegis_llm.config import GatewayConfig
+from aegis_llm.config import GatewayConfig, Route
 from aegis_llm.constants import (
     DeliveryMode,
     EnvVar,
@@ -52,7 +52,10 @@ async def test_generates_text(
             {Capability(Operation.TEXT_GENERATION, DeliveryMode.SINGLE)}
         ),
     )
-    config = GatewayConfig(deployments=(deployment,), routes={"chat": (deployment.id,)})
+    config = GatewayConfig(
+        deployments=(deployment,),
+        routes={"chat": Route(description="Live test", deployments=(deployment.id,))},
+    )
     prompt = TextGenerationInput(prompt="Reply with one short greeting.")
 
     async with open_gateway(config) as gateway:

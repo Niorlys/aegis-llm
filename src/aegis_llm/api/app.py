@@ -1,0 +1,117 @@
+"""The FastAPI application."""
+
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from importlib.metadata import version
+from pathlib import Path
+from typing import Annotated, cast
+
+from fastapi import Depends, FastAPI, Request
+
+from aegis_llm.api.disconnects import cancel_on_disconnect
+from aegis_llm.api.errors import error_responses, install_error_handlers
+from aegis_llm.api.schemas import (
+    Model,
+    ModelList,
+    TextGenerationRequest,
+    TextGenerationResponse,
+    TokenUsage,
+)
+from aegis_llm.config import DEFAULT_CONFIG_PATH, GatewayConfig, load_config
+from aegis_llm.constants import DeliveryMode, EnvVar, ErrorKind
+from aegis_llm.errors import GatewayError
+from aegis_llm.gateway import open_gateway
+from aegis_llm.models import (
+    InferenceRequest,
+    TextGenerationInput,
+    TextGenerationOutput,
+)
+from aegis_llm.orchestrator import Orchestrator
+
+
+async def get_gateway(request: Request) -> Orchestrator:
+    # Async, because FastAPI would run a plain function in a separate thread.
+    return cast(Orchestrator, request.app.state.gateway)
+
+
+def create_app(config: GatewayConfig) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with open_gateway(config) as gateway:
+            app.state.gateway = gateway
+            yield
+
+    app = FastAPI(
+        title="Aegis LLM",
+        description="One API for several LLM providers, with automatic fallback.",
+        version=version("aegis-llm"),
+        lifespan=lifespan,
+    )
+    install_error_handlers(app)
+    models = _list_models(config)
+
+    @app.get("/v1/models", summary="List the available models")
+    async def list_models() -> ModelList:
+        return models
+
+    @app.post(
+        "/v1/text-generations",
+        summary="Generate text",
+        responses=error_responses(),
+    )
+    async def generate_text(
+        request: Request,
+        body: TextGenerationRequest,
+        gateway: Annotated[Orchestrator, Depends(get_gateway)],
+    ) -> TextGenerationResponse:
+        inference = InferenceRequest(
+            body.model,
+            TextGenerationInput(
+                prompt=body.prompt, max_output_tokens=body.max_output_tokens
+            ),
+        )
+        result = await cancel_on_disconnect(request, gateway.run(inference))
+        if not isinstance(result.output, TextGenerationOutput):
+            raise GatewayError(ErrorKind.INTERNAL)
+        usage = result.usage
+        return TextGenerationResponse(
+            text=result.output.text,
+            finish_reason=result.output.finish_reason,
+            usage=TokenUsage(
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
+            )
+            if usage
+            else None,
+        )
+
+    return app
+
+
+def create_app_from_environment() -> FastAPI:
+    """Entry point for the server. Reads the file named by AEGIS_CONFIG."""
+    path = os.environ.get(EnvVar.AEGIS_CONFIG, DEFAULT_CONFIG_PATH)
+    return create_app(load_config(Path(path)))
+
+
+def _list_models(config: GatewayConfig) -> ModelList:
+    """Describe the routes without revealing their deployments."""
+    capabilities = {d.id: d.capabilities for d in config.deployments}
+    return ModelList(
+        models=[
+            Model(
+                id=alias,
+                description=route.description,
+                operations=sorted(
+                    {
+                        capability.operation
+                        for id_ in route.deployments
+                        for capability in capabilities[id_]
+                        # The only mode the API offers so far.
+                        if capability.delivery_mode == DeliveryMode.SINGLE
+                    }
+                ),
+            )
+            for alias, route in config.routes.items()
+        ]
+    )

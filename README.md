@@ -1,6 +1,6 @@
 # Aegis LLM
 
-A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: the gateway works in process, but has no HTTP API yet.
+A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: it generates text over HTTP, without streaming or client authentication yet.
 
 ## Install
 
@@ -37,6 +37,53 @@ cp .env.example .env
 ```
 
 Then replace the placeholder keys in `.env`. Git ignores that file.
+
+[aegis.toml](aegis.toml) defines the models that clients can use, and which deployments serve them. Set `AEGIS_CONFIG` to use a different file.
+
+## Run
+
+```bash
+uv run --env-file .env uvicorn --factory aegis_llm.api.app:create_app_from_environment
+```
+
+The interactive documentation is at <http://127.0.0.1:8000/docs>. It includes an example of every error.
+
+```bash
+curl http://127.0.0.1:8000/v1/models
+curl http://127.0.0.1:8000/v1/text-generations \
+  --json '{"model": "chat", "prompt": "Write a haiku about the sea."}'
+```
+
+Before exposing the server beyond your machine, read the [known gaps](#known-gaps).
+
+## Known gaps
+
+- **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. Keep it on a trusted network.
+- **No rate limits or budgets.** Prompt and output sizes are limited per request, but the number of requests is not.
+- **No limit on the raw request size.** The prompt limit applies only after the whole body has been read. Put a proxy with a body size limit in front of the server.
+- **No streaming.** Clients receive the complete answer at once.
+- **No automatic retries.** Each deployment is tried at most once per request.
+
+## Design trade-offs
+
+### Cost
+
+- **Fallback can cost more than the first choice.** You may pay for both attempts, and the backup may be more expensive. Only put deployments in the same route if you accept the cost of each.
+- **Disconnecting may not avoid the charge.** When a client leaves, Aegis closes the provider connection and stops falling back, but the provider may still bill for work it has started.
+- **Late answers are discarded.** An answer that arrives after its attempt's time limit is dropped, even if the request has time left. This keeps time limits predictable, but you may pay for the dropped answer.
+- **Empty answers count as failures.** If a model reports that it finished but returns no text, Aegis tries the next deployment. Refusals and answers cut off by the token limit may be empty.
+- **Hidden reasoning counts toward `max_output_tokens`.** A low limit can use up the tokens before any visible text appears.
+
+### Failures
+
+- **Configuration mistakes stop the request.** Aegis does not fall back when a provider rejects its credentials or model name, so that the mistake is noticed.
+- **Refusals are successful responses.** They have the finish reason `refusal` and never trigger fallback.
+- **Time limits are cooperative.** Aegis cancels a slow provider call, but cannot force it to stop. A response can be late if the call is slow to clean up.
+
+### Provider settings
+
+- **OpenAI is asked not to store responses.** Aegis sends `store=false`, because OpenAI otherwise keeps them for later retrieval.
+- **Environment variables cannot change the endpoint or API key that a deployment uses.** The OpenAI SDK still reads `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`, which can affect billing, and adds other headers from `OPENAI_CUSTOM_HEADERS`. Standard proxy variables such as `HTTPS_PROXY` also apply.
 
 ## Check your changes
 

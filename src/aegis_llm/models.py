@@ -1,9 +1,9 @@
 """Canonical types shared by the gateway components."""
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 from aegis_llm.constants import (
     DeliveryMode,
@@ -24,6 +24,13 @@ MAX_OUTPUT_TOKENS = 16_384
 
 if not MIN_OUTPUT_TOKENS <= DEFAULT_OUTPUT_TOKENS <= MAX_OUTPUT_TOKENS:
     raise ValueError("The default output limit must be within the allowed range.")
+
+# Which API keys each provider may receive. This keeps one provider's key from being
+# sent to another. Add new key variables here.
+_CREDENTIALS_BY_PROVIDER = {
+    ProviderKind.OPENAI: frozenset({EnvVar.OPENAI_API_KEY}),
+    ProviderKind.GEMINI: frozenset({EnvVar.GEMINI_API_KEY}),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,3 +125,9 @@ class Deployment(BaseModel):
     capabilities: frozenset[Capability] = Field(min_length=1)
     # Lower numbers are tried first.
     priority: int = 0
+
+    @model_validator(mode="after")
+    def _check_credential(self) -> Self:
+        if self.credential not in _CREDENTIALS_BY_PROVIDER[self.provider]:
+            raise ValueError(f"{self.credential} is not an API key for {self.provider}")
+        return self

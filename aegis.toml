@@ -1,0 +1,25 @@
+# Aegis configuration. It holds no secrets: `credential` only names the environment
+# variable that contains the API key.
+
+# Clients choose a model by its alias, here "chat". Every deployment in a route must
+# be an acceptable substitute for the others, in quality and in cost.
+[routes.chat]
+description = "General-purpose text generation"
+deployments = ["openai-primary", "gemini-backup"]
+
+[[deployments]]
+id = "openai-primary"
+provider = "openai"
+upstream_model = "gpt-5.4-nano"
+credential = "OPENAI_API_KEY"
+capabilities = [{ operation = "text_generation", delivery_mode = "single" }]
+# Lower numbers are tried first.
+priority = 0
+
+[[deployments]]
+id = "gemini-backup"
+provider = "gemini"
+upstream_model = "gemini-3.8-flash"
+credential = "GEMINI_API_KEY"
+capabilities = [{ operation = "text_generation", delivery_mode = "single" }]
+priority = 1

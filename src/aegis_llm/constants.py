@@ -6,6 +6,8 @@ from enum import StrEnum
 class EnvVar(StrEnum):
     """Environment variables that Aegis reads."""
 
+    # Path of the configuration file
+    AEGIS_CONFIG = "AEGIS_CONFIG"
     # API key for OpenAI deployments
     OPENAI_API_KEY = "OPENAI_API_KEY"
     # API key for Gemini deployments
@@ -49,7 +51,10 @@ class FinishReason(StrEnum):
 
 
 class ErrorKind(StrEnum):
-    """Gateway error categories, independent of any vendor."""
+    """Gateway error categories, independent of any vendor.
+
+    The values are part of the public API, so do not rename them.
+    """
 
     # The request is malformed or was rejected as invalid upstream
     INVALID_REQUEST = "invalid_request"
@@ -66,7 +71,7 @@ class ErrorKind(StrEnum):
     # The provider is throttling this deployment
     RATE_LIMITED = "rate_limited"
     # The provider rejected the deployment's credentials or permissions
-    AUTHENTICATION = "authentication"
+    PROVIDER_AUTHENTICATION = "provider_authentication"
     # The deployment names a model or endpoint that the provider rejects
     MISCONFIGURED_DEPLOYMENT = "misconfigured_deployment"
     # The time budget for the whole request ran out

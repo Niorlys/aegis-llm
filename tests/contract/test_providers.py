@@ -147,8 +147,8 @@ async def test_keeps_missing_usage_unknown(
     ("status", "kind"),
     [
         (HTTPStatus.BAD_REQUEST, ErrorKind.INVALID_REQUEST),
-        (HTTPStatus.UNAUTHORIZED, ErrorKind.AUTHENTICATION),
-        (HTTPStatus.FORBIDDEN, ErrorKind.AUTHENTICATION),
+        (HTTPStatus.UNAUTHORIZED, ErrorKind.PROVIDER_AUTHENTICATION),
+        (HTTPStatus.FORBIDDEN, ErrorKind.PROVIDER_AUTHENTICATION),
         (HTTPStatus.NOT_FOUND, ErrorKind.MISCONFIGURED_DEPLOYMENT),
         (HTTPStatus.REQUEST_TIMEOUT, ErrorKind.TIMEOUT),
         (HTTPStatus.TOO_MANY_REQUESTS, ErrorKind.RATE_LIMITED),
@@ -166,7 +166,7 @@ async def test_maps_error_statuses_without_retrying_or_leaking(
     error = await failure_of(provider)
 
     assert error.kind == kind
-    assert "secret" not in error.message
+    assert "secret" not in str(error)
     assert len(upstream.requests) == 1
 
 
@@ -290,7 +290,7 @@ class TestGemini:
                     "status": "INVALID_ARGUMENT",
                     "details": [{"reason": "API_KEY_INVALID"}],
                 },
-                ErrorKind.AUTHENTICATION,
+                ErrorKind.PROVIDER_AUTHENTICATION,
             ),
             ({"status": "FAILED_PRECONDITION"}, ErrorKind.MISCONFIGURED_DEPLOYMENT),
         ],

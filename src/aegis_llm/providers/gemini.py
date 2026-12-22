@@ -7,6 +7,7 @@ from google import genai
 from google.genai import errors, types
 
 from aegis_llm.constants import ErrorKind, FinishReason
+from aegis_llm.errors import GatewayError
 from aegis_llm.models import (
     Deployment,
     InferenceRequest,
@@ -14,7 +15,7 @@ from aegis_llm.models import (
     TextGenerationInput,
     Usage,
 )
-from aegis_llm.providers._failures import kind_for_status, provider_failure
+from aegis_llm.providers._failures import kind_for_status
 from aegis_llm.providers._results import text_result
 from aegis_llm.providers.base import LLMProvider
 
@@ -69,7 +70,7 @@ class GeminiProvider(LLMProvider):
 
     async def invoke(self, request: InferenceRequest) -> InferenceResult:
         if not isinstance(request.input, TextGenerationInput):
-            raise provider_failure(ErrorKind.INTERNAL)
+            raise GatewayError(ErrorKind.INTERNAL)
         try:
             response = await self._client.aio.models.generate_content(
                 model=self._model,
@@ -79,11 +80,11 @@ class GeminiProvider(LLMProvider):
                 ),
             )
         except errors.APIError as exc:
-            raise provider_failure(_error_kind(exc)) from exc
+            raise GatewayError(_error_kind(exc)) from exc
         except httpx2.TimeoutException as exc:
-            raise provider_failure(ErrorKind.TIMEOUT) from exc
+            raise GatewayError(ErrorKind.TIMEOUT) from exc
         except httpx2.TransportError as exc:
-            raise provider_failure(ErrorKind.CONNECTION) from exc
+            raise GatewayError(ErrorKind.CONNECTION) from exc
         return _to_result(response)
 
     async def aclose(self) -> None:
@@ -94,7 +95,7 @@ class GeminiProvider(LLMProvider):
 
 def _error_kind(error: errors.APIError) -> ErrorKind:
     if _INVALID_KEY_REASON in _error_reasons(error.details):
-        return ErrorKind.AUTHENTICATION
+        return ErrorKind.PROVIDER_AUTHENTICATION
     if error.status == _FAILED_PRECONDITION:
         return ErrorKind.MISCONFIGURED_DEPLOYMENT
     return kind_for_status(error.code)
@@ -118,7 +119,7 @@ def _to_result(response: types.GenerateContentResponse) -> InferenceResult:
     else:
         finish_reason = None
     if finish_reason is None:
-        raise provider_failure(ErrorKind.UPSTREAM_UNAVAILABLE)
+        raise GatewayError(ErrorKind.UPSTREAM_UNAVAILABLE)
 
     return text_result(
         response.text or "", finish_reason, _to_usage(response.usage_metadata)

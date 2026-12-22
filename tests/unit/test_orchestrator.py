@@ -64,7 +64,7 @@ async def test_temporary_failure_falls_back(kind: ErrorKind) -> None:
 
 @pytest.mark.parametrize(
     "kind",
-    [ErrorKind.AUTHENTICATION, ErrorKind.INVALID_REQUEST, ErrorKind.INTERNAL],
+    [ErrorKind.PROVIDER_AUTHENTICATION, ErrorKind.INVALID_REQUEST, ErrorKind.INTERNAL],
 )
 async def test_terminal_failure_stops_routing(kind: ErrorKind) -> None:
     first, second = FakeProvider(failure(kind)), FakeProvider(result("second"))
@@ -93,7 +93,7 @@ async def test_unmapped_exception_is_sanitized_and_stops_routing() -> None:
         await gateway_of(FakeProvider(bug), second).run(REQUEST)
 
     assert caught.value.kind == ErrorKind.INTERNAL
-    assert "secret-key" not in caught.value.message
+    assert "secret-key" not in str(caught.value)
     assert caught.value.__cause__ is bug
     assert second.requests == []
 
@@ -192,7 +192,7 @@ async def test_adapter_error_during_timeout_still_counts_as_timeout() -> None:
             try:
                 await asyncio.sleep(REQUEST_TIMEOUT_SECONDS)
             except asyncio.CancelledError:
-                raise failure(ErrorKind.AUTHENTICATION) from None
+                raise failure(ErrorKind.PROVIDER_AUTHENTICATION) from None
             raise AssertionError("The attempt should have timed out")
 
     second = FakeProvider(result("second"))

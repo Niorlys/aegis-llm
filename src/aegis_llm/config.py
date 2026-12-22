@@ -1,12 +1,16 @@
 """Gateway configuration, validated once at startup."""
 
+import tomllib
 from collections import Counter
+from pathlib import Path
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aegis_llm.models import Deployment
 
+# Relative to the working directory.
+DEFAULT_CONFIG_PATH = "aegis.toml"
 # Time budget for a whole request, across every attempt.
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
 # Time limit for one attempt. Leaves room for a full second attempt.
@@ -16,19 +20,29 @@ if DEFAULT_ATTEMPT_TIMEOUT_SECONDS >= DEFAULT_REQUEST_TIMEOUT_SECONDS:
     raise ValueError("The default attempt timeout must be shorter than the request's.")
 
 _TimeoutSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
-_Route = Annotated[tuple[str, ...], Field(min_length=1)]
 
 
 def _duplicates(ids: tuple[str, ...]) -> list[str]:
     return [id_ for id_, count in Counter(ids).items() if count > 1]
 
 
+class Route(BaseModel):
+    """What a public model alias means."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Clients see this when they list the models.
+    description: str = Field(min_length=1)
+    # IDs of the deployments approved to serve the alias.
+    deployments: tuple[str, ...] = Field(min_length=1)
+
+
 class GatewayConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     deployments: tuple[Deployment, ...] = Field(min_length=1)
-    # Maps each public model alias to the IDs of its approved deployments.
-    routes: dict[str, _Route] = Field(min_length=1)
+    # Keyed by public model alias.
+    routes: dict[str, Route] = Field(min_length=1)
     request_timeout_seconds: _TimeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
     attempt_timeout_seconds: _TimeoutSeconds = DEFAULT_ATTEMPT_TIMEOUT_SECONDS
 
@@ -46,10 +60,15 @@ class GatewayConfig(BaseModel):
         if repeated := _duplicates(ids):
             raise ValueError(f"Duplicate deployment IDs: {repeated}")
         for alias, route in self.routes.items():
-            if unknown := set(route) - set(ids):
+            if unknown := set(route.deployments) - set(ids):
                 raise ValueError(
                     f"Route {alias!r} has unknown deployments: {sorted(unknown)}"
                 )
-            if repeated := _duplicates(route):
+            if repeated := _duplicates(route.deployments):
                 raise ValueError(f"Route {alias!r} repeats deployments: {repeated}")
         return self
+
+
+def load_config(path: Path) -> GatewayConfig:
+    """Read and validate a TOML configuration file."""
+    return GatewayConfig.model_validate(tomllib.loads(path.read_text("utf-8")))

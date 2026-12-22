@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Iterable
 
-from aegis_llm.config import GatewayConfig
+from aegis_llm.config import GatewayConfig, Route
 from aegis_llm.constants import (
     DeliveryMode,
     EnvVar,
@@ -42,7 +42,7 @@ def result(
 
 
 def failure(kind: ErrorKind) -> GatewayError:
-    return GatewayError(kind, "Fake failure")
+    return GatewayError(kind)
 
 
 class ClientlessProvider(LLMProvider):
@@ -127,7 +127,11 @@ def config(*deployments: Deployment) -> GatewayConfig:
     """Route `MODEL` to the deployments, in the order given."""
     return GatewayConfig(
         deployments=deployments,
-        routes={MODEL: tuple(d.id for d in deployments)},
+        routes={
+            MODEL: Route(
+                description="Fake", deployments=tuple(d.id for d in deployments)
+            )
+        },
         request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
         attempt_timeout_seconds=ATTEMPT_TIMEOUT_SECONDS,
     )

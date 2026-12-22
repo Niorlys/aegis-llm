@@ -12,7 +12,7 @@ from aegis_llm.models import (
     TextGenerationInput,
     Usage,
 )
-from aegis_llm.providers._failures import kind_for_status, provider_failure
+from aegis_llm.providers._failures import kind_for_status
 from aegis_llm.providers._results import text_result
 from aegis_llm.providers.base import LLMProvider
 
@@ -48,7 +48,7 @@ class OpenAIProvider(LLMProvider):
 
     async def invoke(self, request: InferenceRequest) -> InferenceResult:
         if not isinstance(request.input, TextGenerationInput):
-            raise provider_failure(ErrorKind.INTERNAL)
+            raise GatewayError(ErrorKind.INTERNAL)
         try:
             response = await self._client.responses.create(
                 model=self._model,
@@ -60,11 +60,11 @@ class OpenAIProvider(LLMProvider):
         except openai.APIStatusError as exc:
             if exc.code in _REFUSAL_CODES:
                 return _refusal()
-            raise provider_failure(kind_for_status(exc.status_code)) from exc
+            raise GatewayError(kind_for_status(exc.status_code)) from exc
         except openai.APITimeoutError as exc:
-            raise provider_failure(ErrorKind.TIMEOUT) from exc
+            raise GatewayError(ErrorKind.TIMEOUT) from exc
         except openai.APIConnectionError as exc:
-            raise provider_failure(ErrorKind.CONNECTION) from exc
+            raise GatewayError(ErrorKind.CONNECTION) from exc
         return _to_result(response)
 
     async def aclose(self) -> None:
@@ -105,12 +105,12 @@ def _finish_reason(response: Response) -> FinishReason:
     reason = details.reason if details else None
     finish_reason = _FINISH_BY_INCOMPLETE_REASON.get(reason or "")
     if finish_reason is None:
-        raise provider_failure(ErrorKind.UPSTREAM_UNAVAILABLE)
+        raise GatewayError(ErrorKind.UPSTREAM_UNAVAILABLE)
     return finish_reason
 
 
 def _response_failure(code: str | None) -> GatewayError:
-    return provider_failure(
+    return GatewayError(
         _KIND_BY_RESPONSE_ERROR_CODE.get(code or "", ErrorKind.INTERNAL)
     )
 

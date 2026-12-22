@@ -1,8 +1,8 @@
 """Builds results under rules that apply to every vendor."""
 
 from aegis_llm.constants import ErrorKind, FinishReason
+from aegis_llm.errors import GatewayError
 from aegis_llm.models import InferenceResult, TextGenerationOutput, Usage
-from aegis_llm.providers._failures import provider_failure
 
 
 def text_result(
@@ -15,7 +15,7 @@ def text_result(
     legitimately be empty.
     """
     if not text and finish_reason == FinishReason.STOP:
-        raise provider_failure(ErrorKind.UPSTREAM_UNAVAILABLE)
+        raise GatewayError(ErrorKind.UPSTREAM_UNAVAILABLE)
     return InferenceResult(
         TextGenerationOutput(text=text, finish_reason=finish_reason), usage
     )
