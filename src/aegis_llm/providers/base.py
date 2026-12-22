@@ -16,3 +16,7 @@ class LLMProvider(ABC):
         normal result. Never block the event loop. On cancellation, clean up
         quickly and let it propagate, because the gateway waits for that to finish.
         """
+
+    @abstractmethod
+    async def aclose(self) -> None:
+        """Release the client. The adapter cannot be used afterwards."""

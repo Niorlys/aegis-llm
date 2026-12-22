@@ -13,6 +13,18 @@ from aegis_llm.constants import (
     ProviderKind,
 )
 
+# Bounds the input cost of a request. English text averages about 4 characters
+# per token.
+MAX_PROMPT_CHARACTERS = 100_000
+# OpenAI rejects lower limits.
+MIN_OUTPUT_TOKENS = 16
+DEFAULT_OUTPUT_TOKENS = 4_096
+# Bounds the output cost of a request.
+MAX_OUTPUT_TOKENS = 16_384
+
+if not MIN_OUTPUT_TOKENS <= DEFAULT_OUTPUT_TOKENS <= MAX_OUTPUT_TOKENS:
+    raise ValueError("The default output limit must be within the allowed range.")
+
 
 @dataclass(frozen=True, slots=True)
 class Capability:
@@ -37,7 +49,11 @@ class OperationInput(BaseModel):
 class TextGenerationInput(OperationInput):
     operation: ClassVar[Operation] = Operation.TEXT_GENERATION
 
-    prompt: str = Field(min_length=1)
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARACTERS)
+    # Includes any hidden reasoning, so a low limit can leave no visible text.
+    max_output_tokens: int = Field(
+        default=DEFAULT_OUTPUT_TOKENS, ge=MIN_OUTPUT_TOKENS, le=MAX_OUTPUT_TOKENS
+    )
 
 
 class OperationOutput(BaseModel):
@@ -66,7 +82,10 @@ class InferenceRequest:
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """Token counts. `None` means the provider did not report the count."""
+    """Token counts. `None` means the provider did not report the count.
+
+    Output tokens include hidden reasoning, which providers bill as output.
+    """
 
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -91,7 +110,8 @@ class Deployment(BaseModel):
     id: str = Field(min_length=1)
     provider: ProviderKind
     upstream_model: str = Field(min_length=1)
-    # None uses the provider's default endpoint.
+    # Base URL in the form the provider's SDK expects. None uses the
+    # provider's public API.
     endpoint: HttpUrl | None = None
     # Names the variable that holds the credential, never the credential itself.
     credential: EnvVar

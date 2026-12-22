@@ -67,6 +67,8 @@ class ErrorKind(StrEnum):
     RATE_LIMITED = "rate_limited"
     # The provider rejected the deployment's credentials or permissions
     AUTHENTICATION = "authentication"
+    # The deployment names a model or endpoint that the provider rejects
+    MISCONFIGURED_DEPLOYMENT = "misconfigured_deployment"
     # The time budget for the whole request ran out
     DEADLINE_EXCEEDED = "deadline_exceeded"
     # Every eligible deployment failed

@@ -1,6 +1,6 @@
 # Aegis LLM
 
-A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: the gateway itself is not implemented yet.
+A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: the gateway works in process, but has no HTTP API yet.
 
 ## Install
 
@@ -48,6 +48,12 @@ uv run pytest
 ```
 
 CI runs the same checks.
+
+The default tests need no API keys and make no paid calls. To also try the real OpenAI and Gemini APIs, which costs a small amount, run:
+
+```bash
+uv run --env-file .env pytest -m live
+```
 
 ## Change dependencies
 
