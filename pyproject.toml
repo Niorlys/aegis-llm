@@ -34,6 +34,9 @@ dev = [
     "ruff>=0.17.8",
 ]
 
+[tool.ruff]
+src = ["src", "tests/unit"]
+
 [tool.ruff.lint]
 select = [
     "E",       # pycodestyle errors
@@ -47,4 +50,6 @@ select = [
 
 [tool.mypy]
 strict = true
-files = ["src"]
+files = ["src", "tests"]
+mypy_path = "src:tests/unit"
+explicit_package_bases = true

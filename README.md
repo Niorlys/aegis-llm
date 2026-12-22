@@ -44,6 +44,7 @@ Then replace the placeholder keys in `.env`. Git ignores that file.
 uv run ruff format
 uv run ruff check
 uv run mypy
+uv run pytest
 ```
 
 CI runs the same checks.
