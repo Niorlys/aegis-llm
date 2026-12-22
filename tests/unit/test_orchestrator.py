@@ -12,7 +12,6 @@ from aegis_llm.models import (
     InferenceResult,
     OperationInput,
 )
-from aegis_llm.providers.base import LLMProvider
 from fakes import (
     ATTEMPT_TIMEOUT_SECONDS,
     MODEL,
@@ -20,6 +19,7 @@ from fakes import (
     REQUEST_TIMEOUT_SECONDS,
     TEXT_STREAM,
     BlockingProvider,
+    ClientlessProvider,
     FakeProvider,
     StubbornProvider,
     deployment,
@@ -187,7 +187,7 @@ async def test_concurrent_requests_have_independent_deadlines() -> None:
 
 
 async def test_adapter_error_during_timeout_still_counts_as_timeout() -> None:
-    class RelabelsCancellation(LLMProvider):
+    class RelabelsCancellation(ClientlessProvider):
         async def invoke(self, request: InferenceRequest) -> InferenceResult:
             try:
                 await asyncio.sleep(REQUEST_TIMEOUT_SECONDS)

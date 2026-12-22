@@ -45,7 +45,14 @@ def failure(kind: ErrorKind) -> GatewayError:
     return GatewayError(kind, "Fake failure")
 
 
-class FakeProvider(LLMProvider):
+class ClientlessProvider(LLMProvider):
+    """Base for fakes, which hold nothing to release."""
+
+    async def aclose(self) -> None:
+        pass
+
+
+class FakeProvider(ClientlessProvider):
     """Waits, then returns or raises `outcome`. Records what happened."""
 
     def __init__(
@@ -68,7 +75,7 @@ class FakeProvider(LLMProvider):
         return self._outcome
 
 
-class BlockingProvider(LLMProvider):
+class BlockingProvider(ClientlessProvider):
     """Blocks the event loop, so no timeout can interrupt it, then succeeds."""
 
     def __init__(self, seconds: float) -> None:
@@ -81,7 +88,7 @@ class BlockingProvider(LLMProvider):
         return result("late")
 
 
-class StubbornProvider(LLMProvider):
+class StubbornProvider(ClientlessProvider):
     """Takes `cleanup_seconds` to react to cancellation, then may suppress it."""
 
     def __init__(self, cleanup_seconds: float, *, suppress: bool) -> None:

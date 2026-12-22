@@ -4,7 +4,12 @@ import pytest
 from pydantic import ValidationError
 
 from aegis_llm.config import GatewayConfig
-from aegis_llm.models import TextGenerationInput
+from aegis_llm.models import (
+    MAX_OUTPUT_TOKENS,
+    MAX_PROMPT_CHARACTERS,
+    MIN_OUTPUT_TOKENS,
+    TextGenerationInput,
+)
 from fakes import TEXT
 
 
@@ -54,8 +59,18 @@ def test_rejects_invalid_settings(override: dict[str, Any], message: str) -> Non
         GatewayConfig.model_validate(raw_config() | override)
 
 
-@pytest.mark.parametrize("options", [{"prompt": ""}, {"prompt": "Hi", "tools": []}])
-def test_text_input_rejects_empty_prompts_and_unknown_options(
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"prompt": ""},
+        {"prompt": "x" * (MAX_PROMPT_CHARACTERS + 1)},
+        {"prompt": "Hi", "max_output_tokens": MIN_OUTPUT_TOKENS - 1},
+        {"prompt": "Hi", "max_output_tokens": MAX_OUTPUT_TOKENS + 1},
+        {"prompt": "Hi", "tools": []},
+    ],
+    ids=["empty", "long prompt", "low output", "high output", "unknown option"],
+)
+def test_text_input_rejects_values_outside_its_limits(
     options: dict[str, Any],
 ) -> None:
     with pytest.raises(ValidationError):
