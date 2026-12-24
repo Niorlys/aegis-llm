@@ -17,7 +17,6 @@ from fakes import (
     MODEL,
     REQUEST,
     REQUEST_TIMEOUT_SECONDS,
-    TEXT_STREAM,
     BlockingProvider,
     ClientlessProvider,
     FakeProvider,
@@ -215,27 +214,13 @@ async def test_client_cancellation_stops_the_upstream_call_and_routing() -> None
     assert second.requests == []
 
 
-@pytest.mark.parametrize(
-    ("request_", "kind"),
-    [
-        (InferenceRequest("missing", REQUEST.input), ErrorKind.UNKNOWN_MODEL),
-        (
-            InferenceRequest(MODEL, REQUEST.input, DeliveryMode.STREAM),
-            ErrorKind.UNSUPPORTED_CAPABILITY,
-        ),
-    ],
-)
-async def test_unroutable_request_makes_no_upstream_call(
-    request_: InferenceRequest, kind: ErrorKind
-) -> None:
+async def test_unroutable_request_makes_no_upstream_call() -> None:
     provider = FakeProvider(result("unreached"))
-    # Even a deployment declared as streaming is refused until streaming ships.
-    subject = gateway((deployment("d", capabilities=[TEXT_STREAM]), provider))
 
     with pytest.raises(GatewayError) as caught:
-        await subject.run(request_)
+        await gateway_of(provider).run(InferenceRequest("missing", REQUEST.input))
 
-    assert caught.value.kind == kind
+    assert caught.value.kind == ErrorKind.UNKNOWN_MODEL
     assert provider.requests == []
 
 

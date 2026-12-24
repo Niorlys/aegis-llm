@@ -1,7 +1,7 @@
 """Fake providers and builders shared by the tests."""
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
 
 from aegis_llm.config import GatewayConfig, Route
 from aegis_llm.constants import (
@@ -17,6 +17,7 @@ from aegis_llm.gateway import build_gateway
 from aegis_llm.models import (
     Capability,
     Deployment,
+    InferenceEvent,
     InferenceRequest,
     InferenceResult,
     TextGenerationInput,
@@ -29,6 +30,7 @@ from virtual_time import VirtualTimeLoop
 MODEL = "chat"
 REQUEST_TIMEOUT_SECONDS = 10.0
 ATTEMPT_TIMEOUT_SECONDS = 4.0
+TTFT_TIMEOUT_SECONDS = 3.0
 
 TEXT = Capability(Operation.TEXT_GENERATION, DeliveryMode.SINGLE)
 TEXT_STREAM = Capability(Operation.TEXT_GENERATION, DeliveryMode.STREAM)
@@ -46,7 +48,10 @@ def failure(kind: ErrorKind) -> GatewayError:
 
 
 class ClientlessProvider(LLMProvider):
-    """Base for fakes, which hold nothing to release."""
+    """Base for fakes. They hold nothing to release, and need not stream."""
+
+    def stream(self, request: InferenceRequest) -> AsyncGenerator[InferenceEvent]:
+        raise NotImplementedError
 
     async def aclose(self) -> None:
         pass
@@ -73,6 +78,32 @@ class FakeProvider(ClientlessProvider):
         if isinstance(self._outcome, Exception):
             raise self._outcome
         return self._outcome
+
+
+class FakeStreamProvider(ClientlessProvider):
+    """Plays its steps: waits for a number, raises an error, yields an event."""
+
+    def __init__(self, *steps: float | Exception | InferenceEvent) -> None:
+        self._steps = steps
+        self.requests: list[InferenceRequest] = []
+        self.closed = False
+
+    async def invoke(self, request: InferenceRequest) -> InferenceResult:
+        raise NotImplementedError
+
+    async def stream(self, request: InferenceRequest) -> AsyncGenerator[InferenceEvent]:
+        self.requests.append(request)
+        try:
+            for step in self._steps:
+                match step:
+                    case Exception():
+                        raise step
+                    case int() | float():
+                        await asyncio.sleep(step)
+                    case _:
+                        yield step
+        finally:
+            self.closed = True
 
 
 class BlockingProvider(ClientlessProvider):
@@ -134,6 +165,7 @@ def config(*deployments: Deployment) -> GatewayConfig:
         },
         request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
         attempt_timeout_seconds=ATTEMPT_TIMEOUT_SECONDS,
+        ttft_timeout_seconds=TTFT_TIMEOUT_SECONDS,
     )
 
 

@@ -15,9 +15,14 @@ DEFAULT_CONFIG_PATH = "aegis.toml"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
 # Time limit for one attempt. Leaves room for a full second attempt.
 DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 25.0
+# Time to first token: how long a stream may take to produce its first text. Models
+# that reason first can need most of it.
+DEFAULT_TTFT_TIMEOUT_SECONDS = 20.0
 
 if DEFAULT_ATTEMPT_TIMEOUT_SECONDS >= DEFAULT_REQUEST_TIMEOUT_SECONDS:
     raise ValueError("The default attempt timeout must be shorter than the request's.")
+if DEFAULT_TTFT_TIMEOUT_SECONDS > DEFAULT_ATTEMPT_TIMEOUT_SECONDS:
+    raise ValueError("The default TTFT timeout must fit within an attempt.")
 
 _TimeoutSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
@@ -45,12 +50,19 @@ class GatewayConfig(BaseModel):
     routes: dict[str, Route] = Field(min_length=1)
     request_timeout_seconds: _TimeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
     attempt_timeout_seconds: _TimeoutSeconds = DEFAULT_ATTEMPT_TIMEOUT_SECONDS
+    # Replaces the attempt timeout for streams. Once text has arrived, only the
+    # request timeout applies.
+    ttft_timeout_seconds: _TimeoutSeconds = DEFAULT_TTFT_TIMEOUT_SECONDS
 
     @model_validator(mode="after")
     def _check_timeouts(self) -> Self:
         if self.attempt_timeout_seconds >= self.request_timeout_seconds:
             raise ValueError(
                 "attempt_timeout_seconds must be shorter than request_timeout_seconds"
+            )
+        if self.ttft_timeout_seconds > self.attempt_timeout_seconds:
+            raise ValueError(
+                "ttft_timeout_seconds must not exceed attempt_timeout_seconds"
             )
         return self
 

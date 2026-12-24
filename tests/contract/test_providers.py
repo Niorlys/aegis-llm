@@ -3,17 +3,22 @@
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from contextlib import aclosing
+from contextvars import copy_context
 from http import HTTPStatus
 from typing import ClassVar, cast
 
 import pytest
 
-from aegis_llm.constants import ErrorKind, FinishReason, Operation
+from aegis_llm.constants import DeliveryMode, ErrorKind, FinishReason, Operation
 from aegis_llm.errors import GatewayError
 from aegis_llm.models import (
+    InferenceEvent,
     InferenceRequest,
     InferenceResult,
     OperationInput,
+    TextDelta,
+    TextEnd,
     TextGenerationInput,
     TextGenerationOutput,
     Usage,
@@ -30,12 +35,15 @@ from vendors import (
     Vendor,
     gemini_body,
     openai_body,
+    openai_end_event,
+    openai_text_event,
 )
 
 OUTPUT_LIMIT = 100
 REQUEST = InferenceRequest(
     "chat", TextGenerationInput(prompt="Hello", max_output_tokens=OUTPUT_LIMIT)
 )
+STREAM_REQUEST = InferenceRequest("chat", REQUEST.input, DeliveryMode.STREAM)
 # Generous for a local server, but far shorter than any hang.
 PROMPT_SECONDS = 2.0
 
@@ -216,8 +224,191 @@ async def test_refuses_an_operation_it_does_not_implement(
     assert upstream.requests == []
 
 
+async def collect(
+    provider: LLMProvider,
+) -> tuple[list[InferenceEvent], ErrorKind | None]:
+    """Return the events received, and the kind of error that ended them."""
+    events = []
+    try:
+        async for event in provider.stream(STREAM_REQUEST):
+            events.append(event)
+    except GatewayError as error:
+        assert "secret" not in str(error)
+        return events, error.kind
+    return events, None
+
+
+async def test_streams_text_from_one_request(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.events = [*vendor.stream_text, vendor.stream_stop]
+
+    assert await collect(provider) == (
+        [
+            TextDelta("H"),
+            TextDelta("i"),
+            TextEnd(
+                FinishReason.STOP,
+                Usage(INPUT_TOKENS, VISIBLE_TOKENS + REASONING_TOKENS),
+            ),
+        ],
+        None,
+    )
+    [sent] = upstream.requests
+    assert sent.path == vendor.stream_path
+    assert vendor.sent_output_limit(sent.body) == OUTPUT_LIMIT
+
+
+async def test_streams_report_truncation(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.events = [vendor.stream_length]
+
+    [end], error = await collect(provider)
+
+    assert isinstance(end, TextEnd)
+    assert end.finish_reason == FinishReason.LENGTH
+    assert error is None
+
+
+async def test_treats_a_finished_stream_without_text_as_an_outage(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.events = [vendor.stream_stop]
+
+    assert await collect(provider) == ([], ErrorKind.UPSTREAM_UNAVAILABLE)
+
+
+async def test_maps_a_stream_that_fails_to_open_without_retrying(
+    upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.status = HTTPStatus.TOO_MANY_REQUESTS
+    upstream.body = {"error": {"message": "secret", "status": "X", "code": 429}}
+
+    assert await collect(provider) == ([], ErrorKind.RATE_LIMITED)
+    assert len(upstream.requests) == 1
+
+
+async def test_maps_an_error_reported_within_a_stream(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.events = [*vendor.stream_text, vendor.stream_error]
+
+    assert await collect(provider) == (
+        [TextDelta("H"), TextDelta("i")],
+        ErrorKind.UPSTREAM_UNAVAILABLE,
+    )
+
+
+@pytest.mark.parametrize("drop", [True, False], ids=["dropped", "ended early"])
+async def test_an_unfinished_stream_never_looks_complete(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider, drop: bool
+) -> None:
+    upstream.events = vendor.stream_text
+    upstream.drop = drop
+
+    events, error = await collect(provider)
+
+    assert events == [TextDelta("H"), TextDelta("i")]
+    assert error in {ErrorKind.CONNECTION, ErrorKind.UPSTREAM_UNAVAILABLE}
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize("reason", [FinishReason.REFUSAL, FinishReason.LENGTH])
+async def test_an_empty_result_does_not_wait_for_the_connection_to_end(
+    vendor: Vendor,
+    upstream: FakeUpstream,
+    provider: LLMProvider,
+    reason: FinishReason,
+) -> None:
+    upstream.events = [
+        vendor.stream_refusal
+        if reason == FinishReason.REFUSAL
+        else vendor.stream_length
+    ]
+    # Waiting would run into a time limit, and another model might then answer.
+    upstream.hang = True
+
+    async with asyncio.timeout(PROMPT_SECONDS):
+        [end], error = await collect(provider)
+
+    assert isinstance(end, TextEnd)
+    assert end.finish_reason == reason
+    assert error is None
+
+
+async def test_a_stream_leaves_nothing_in_the_callers_context(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    before = dict(copy_context())
+    upstream.events = [*vendor.stream_text, vendor.stream_stop]
+
+    await collect(provider)
+
+    assert dict(copy_context()) == before
+
+
+async def test_closing_a_stream_midway_closes_the_upstream_request(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.events = vendor.stream_text
+    upstream.hang = True
+
+    async with asyncio.timeout(PROMPT_SECONDS):
+        async with aclosing(provider.stream(STREAM_REQUEST)) as events:
+            assert await anext(events) == TextDelta("H")
+
+        await upstream.client_left.wait()
+
+
+async def test_cancelling_a_stream_closes_the_upstream_request(
+    vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+) -> None:
+    upstream.events = vendor.stream_text
+    upstream.hang = True
+    task = asyncio.create_task(collect(provider))
+    async with asyncio.timeout(PROMPT_SECONDS):
+        await upstream.received.wait()
+
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await upstream.client_left.wait()
+
+
 @pytest.mark.parametrize("vendor", [OPENAI], indirect=True)
 class TestOpenAI:
+    async def test_streams_the_text_of_a_model_refusal(
+        self, upstream: FakeUpstream, provider: LLMProvider
+    ) -> None:
+        delta = openai_text_event("No.") | {"type": "response.refusal.delta"}
+        upstream.events = [delta, openai_end_event(openai_body(refusal="No."))]
+
+        [text, end], error = await collect(provider)
+
+        assert text == TextDelta("No.")
+        assert isinstance(end, TextEnd)
+        assert end.finish_reason == FinishReason.REFUSAL
+        assert error is None
+
+    async def test_does_not_store_streamed_prompts_upstream(
+        self, vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
+    ) -> None:
+        upstream.events = [*vendor.stream_text, vendor.stream_stop]
+
+        await collect(provider)
+
+        assert upstream.requests[0].body["store"] is False
+
+    async def test_streams_a_flagged_prompt_as_a_refusal(
+        self, upstream: FakeUpstream, provider: LLMProvider
+    ) -> None:
+        upstream.status = HTTPStatus.BAD_REQUEST
+        upstream.body = {"error": {"code": "invalid_prompt", "message": "secret"}}
+
+        assert await collect(provider) == ([TextEnd(FinishReason.REFUSAL)], None)
+
     async def test_does_not_store_prompts_upstream(
         self, vendor: Vendor, upstream: FakeUpstream, provider: LLMProvider
     ) -> None:

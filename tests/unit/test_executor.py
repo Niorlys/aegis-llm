@@ -6,9 +6,11 @@ import pytest
 from aegis_llm.constants import ErrorKind
 from aegis_llm.errors import GatewayError
 from aegis_llm.executor import Executor
+from aegis_llm.providers.base import LLMProvider
 from fakes import (
     ATTEMPT_TIMEOUT_SECONDS,
     REQUEST,
+    TTFT_TIMEOUT_SECONDS,
     FakeProvider,
     deployment,
     hanging_provider,
@@ -16,9 +18,13 @@ from fakes import (
 )
 
 
+def executor_for(provider: LLMProvider) -> Executor:
+    return Executor({"d": provider}, ATTEMPT_TIMEOUT_SECONDS, TTFT_TIMEOUT_SECONDS)
+
+
 async def test_does_not_call_the_provider_after_the_deadline() -> None:
     provider = FakeProvider(result("unreached"))
-    executor = Executor({"d": provider}, ATTEMPT_TIMEOUT_SECONDS)
+    executor = executor_for(provider)
     deadline = asyncio.get_running_loop().time()
 
     with pytest.raises(GatewayError) as caught:
@@ -29,7 +35,7 @@ async def test_does_not_call_the_provider_after_the_deadline() -> None:
 
 
 async def test_reports_the_deadline_when_it_ends_the_attempt() -> None:
-    executor = Executor({"d": hanging_provider()}, ATTEMPT_TIMEOUT_SECONDS)
+    executor = executor_for(hanging_provider())
     deadline = asyncio.get_running_loop().time() + ATTEMPT_TIMEOUT_SECONDS / 2
 
     with pytest.raises(GatewayError) as caught:
@@ -50,7 +56,7 @@ async def test_recognizes_timers_that_fire_marginally_early(
     budget_seconds: float, kind: ErrorKind
 ) -> None:
     loop = asyncio.get_running_loop()
-    executor = Executor({"d": hanging_provider()}, ATTEMPT_TIMEOUT_SECONDS)
+    executor = executor_for(hanging_provider())
     limit = loop.time() + min(ATTEMPT_TIMEOUT_SECONDS, budget_seconds)
     # Waking just before the limit makes asyncio run the timeout early, because
     # it treats timers within the clock's resolution as due.

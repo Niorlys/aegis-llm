@@ -38,6 +38,7 @@ def config(
             )
         },
         attempt_timeout_seconds=attempt_timeout_seconds,
+        ttft_timeout_seconds=attempt_timeout_seconds,
     )
 
 

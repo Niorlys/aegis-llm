@@ -79,6 +79,26 @@ def gemini_body(text: str = "Hi", *, finish_reason: str = "STOP") -> dict[str, A
     }
 
 
+def openai_text_event(text: str) -> dict[str, Any]:
+    return {
+        "type": "response.output_text.delta",
+        "item_id": "msg_1",
+        "output_index": 0,
+        "content_index": 0,
+        "sequence_number": 1,
+        "delta": text,
+        "logprobs": [],
+    }
+
+
+def openai_end_event(response: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": f"response.{response['status']}",
+        "sequence_number": 2,
+        "response": response,
+    }
+
+
 @dataclass(frozen=True)
 class Vendor:
     kind: ProviderKind
@@ -100,6 +120,16 @@ class Vendor:
     refused: dict[str, Any]
     # Success without token counts.
     unmetered: dict[str, Any]
+    stream_path: str
+    # Two pieces of text, "H" and "i", with the noise a real stream contains.
+    stream_text: list[dict[str, Any]]
+    # What follows the text when generation ends normally, or at the token limit.
+    stream_stop: dict[str, Any]
+    stream_length: dict[str, Any]
+    # A refusal after some text.
+    stream_refusal: dict[str, Any]
+    # An error reported after the stream has started.
+    stream_error: dict[str, Any]
     sent_output_limit: Callable[[dict[str, Any]], object]
 
     def deployment(self, url: str | None) -> Deployment:
@@ -110,7 +140,7 @@ class Vendor:
             endpoint=HttpUrl(url + self.base_path) if url else None,
             credential=self.credential,
             capabilities=frozenset(
-                {Capability(Operation.TEXT_GENERATION, DeliveryMode.SINGLE)}
+                Capability(Operation.TEXT_GENERATION, mode) for mode in DeliveryMode
             ),
         )
 
@@ -131,6 +161,31 @@ OPENAI = Vendor(
     ),
     refused=openai_body(status="incomplete", incomplete_reason="content_filter"),
     unmetered=openai_body() | {"usage": None},
+    stream_path="/v1/responses",
+    stream_text=[
+        {
+            "type": "response.created",
+            "sequence_number": 0,
+            "response": openai_body(status="in_progress"),
+        },
+        openai_text_event("H"),
+        openai_text_event(""),
+        openai_text_event("i"),
+    ],
+    stream_stop=openai_end_event(openai_body()),
+    stream_length=openai_end_event(
+        openai_body(status="incomplete", incomplete_reason="max_output_tokens")
+    ),
+    stream_refusal=openai_end_event(
+        openai_body(status="incomplete", incomplete_reason="content_filter")
+    ),
+    stream_error={
+        "type": "error",
+        "sequence_number": 2,
+        "code": "server_error",
+        "message": "secret",
+        "param": None,
+    },
     sent_output_limit=lambda body: body["max_output_tokens"],
 )
 GEMINI = Vendor(
@@ -147,5 +202,18 @@ GEMINI = Vendor(
     truncated=gemini_body("", finish_reason="MAX_TOKENS"),
     refused=gemini_body(finish_reason="SAFETY"),
     unmetered={"candidates": gemini_body()["candidates"]},
+    stream_path=f"/v1/models/{UPSTREAM_MODEL}:streamGenerateContent?alt=sse",
+    stream_text=[
+        # Gemini reports running totals, so early counts must not be used.
+        {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1},
+        }
+        for text in ("H", "", "i")
+    ],
+    stream_stop=gemini_body(""),
+    stream_length=gemini_body("", finish_reason="MAX_TOKENS"),
+    stream_refusal=gemini_body("", finish_reason="SAFETY"),
+    stream_error={"error": {"code": 503, "message": "secret", "status": "UNAVAILABLE"}},
     sent_output_limit=lambda body: body["generationConfig"]["maxOutputTokens"],
 )

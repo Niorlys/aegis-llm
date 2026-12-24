@@ -71,6 +71,10 @@ def test_parses_plain_data() -> None:
             {"attempt_timeout_seconds": 5, "request_timeout_seconds": 5},
             "must be shorter",
         ),
+        (
+            {"attempt_timeout_seconds": 5, "ttft_timeout_seconds": 6},
+            "must not exceed",
+        ),
         ({"attempt_timeout_seconds": 0}, "greater than 0"),
         ({"request_timeout_seconds": float("inf")}, "finite number"),
         ({"unknown_setting": True}, "Extra inputs are not permitted"),

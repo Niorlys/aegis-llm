@@ -106,6 +106,25 @@ class InferenceResult:
     usage: Usage | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    """The next piece of generated text. Never empty."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class TextEnd:
+    """The last event of a complete text stream."""
+
+    finish_reason: FinishReason
+    usage: Usage | None = None
+
+
+# Extend this when another operation supports streaming.
+type InferenceEvent = TextDelta | TextEnd
+
+
 class Deployment(BaseModel):
     """Static description of one upstream model.
 

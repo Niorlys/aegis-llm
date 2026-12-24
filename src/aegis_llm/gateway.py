@@ -33,7 +33,9 @@ def build_gateway(
         raise ValueError(f"Deployments without a provider adapter: {sorted(missing)}")
     return Orchestrator(
         Router(config),
-        Executor(providers, config.attempt_timeout_seconds),
+        Executor(
+            providers, config.attempt_timeout_seconds, config.ttft_timeout_seconds
+        ),
         config.request_timeout_seconds,
     )
 

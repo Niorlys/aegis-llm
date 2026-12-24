@@ -1,6 +1,7 @@
 """A local HTTP server that stands in for a provider."""
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -25,9 +26,11 @@ class FakeUpstream:
     url: str = ""
     status: int = HTTPStatus.OK
     body: dict[str, Any] = field(default_factory=dict)
-    # Close the connection without answering.
+    # Sent as server-sent events in place of `body`, if any.
+    events: list[dict[str, Any]] = field(default_factory=list)
+    # Close the connection without answering, or without finishing the events.
     drop: bool = False
-    # Never answer.
+    # Never answer, or never finish the events.
     hang: bool = False
     requests: list[Received] = field(default_factory=list)
     received: asyncio.Event = field(default_factory=asyncio.Event)
@@ -47,10 +50,25 @@ class FakeUpstream:
                 Received(head[0].split(" ")[1], headers, json.loads(body))
             )
             self.received.set()
+            if self.events:
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"content-type: text/event-stream\r\n"
+                    b"transfer-encoding: chunked\r\n\r\n"
+                )
+                for event in self.events:
+                    line = f"data: {json.dumps(event)}\n\n".encode()
+                    writer.write(b"%x\r\n%s\r\n" % (len(line), line))
+                await writer.drain()
             if self.hang:
-                # Returns once the client closes the connection.
-                await reader.read()
+                # Returns once the client closes the connection. Leaving with
+                # unread data resets it instead.
+                with contextlib.suppress(ConnectionError):
+                    await reader.read()
                 self.client_left.set()
+            elif self.events and not self.drop:
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
             elif not self.drop:
                 content = json.dumps(self.body).encode()
                 writer.write(
