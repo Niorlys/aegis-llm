@@ -20,27 +20,34 @@ from aegis_llm.models import (
     Capability,
     Deployment,
     InferenceRequest,
+    TextDelta,
+    TextEnd,
     TextGenerationInput,
     TextGenerationOutput,
 )
 
 # Small, inexpensive models. Update them when the providers retire them.
-OPENAI_MODEL = "gpt-5.4-nano"
+OPENAI_MODEL = "gpt-6-luna"
 GEMINI_MODEL = "gemini-3.8-flash"
 
-pytestmark = pytest.mark.live
+PROMPT = TextGenerationInput(prompt="Reply with one short greeting.")
+
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.parametrize(
+        ("provider", "model", "credential"),
+        [
+            (ProviderKind.OPENAI, OPENAI_MODEL, EnvVar.OPENAI_API_KEY),
+            (ProviderKind.GEMINI, GEMINI_MODEL, EnvVar.GEMINI_API_KEY),
+        ],
+    ),
+]
 
 
-@pytest.mark.parametrize(
-    ("provider", "model", "credential"),
-    [
-        (ProviderKind.OPENAI, OPENAI_MODEL, EnvVar.OPENAI_API_KEY),
-        (ProviderKind.GEMINI, GEMINI_MODEL, EnvVar.GEMINI_API_KEY),
-    ],
-)
-async def test_generates_text(
+def live_config(
     provider: ProviderKind, model: str, credential: EnvVar
-) -> None:
+) -> GatewayConfig:
+    """Route "chat" to one real deployment. Skip the test without its API key."""
     if not os.environ.get(credential):
         pytest.skip(f"{credential} is not set")
     deployment = Deployment(
@@ -49,19 +56,41 @@ async def test_generates_text(
         upstream_model=model,
         credential=credential,
         capabilities=frozenset(
-            {Capability(Operation.TEXT_GENERATION, DeliveryMode.SINGLE)}
+            Capability(Operation.TEXT_GENERATION, mode) for mode in DeliveryMode
         ),
     )
-    config = GatewayConfig(
+    return GatewayConfig(
         deployments=(deployment,),
         routes={"chat": Route(description="Live test", deployments=(deployment.id,))},
     )
-    prompt = TextGenerationInput(prompt="Reply with one short greeting.")
 
-    async with open_gateway(config) as gateway:
-        result = await gateway.run(InferenceRequest("chat", prompt))
+
+async def test_generates_text(
+    provider: ProviderKind, model: str, credential: EnvVar
+) -> None:
+    async with open_gateway(live_config(provider, model, credential)) as gateway:
+        result = await gateway.run(InferenceRequest("chat", PROMPT))
 
     assert isinstance(result.output, TextGenerationOutput)
     assert result.output.finish_reason == FinishReason.STOP
     assert result.output.text
     assert result.usage is not None
+
+
+async def test_streams_text(
+    provider: ProviderKind, model: str, credential: EnvVar
+) -> None:
+    request = InferenceRequest("chat", PROMPT, DeliveryMode.STREAM)
+    async with (
+        open_gateway(live_config(provider, model, credential)) as gateway,
+        gateway.stream(request) as events,
+    ):
+        *deltas, end = [event async for event in events]
+
+    assert deltas
+    assert all(isinstance(event, TextDelta) for event in deltas)
+    assert isinstance(end, TextEnd)
+    assert end.finish_reason == FinishReason.STOP
+    assert end.usage is not None
+    assert end.usage.input_tokens
+    assert end.usage.output_tokens
