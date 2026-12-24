@@ -22,6 +22,17 @@ ATTEMPT_TIMEOUT_SECONDS = 0.3
 # Generous for local servers.
 PROMPT_SECONDS = 2.0
 REQUEST = InferenceRequest("chat", TextGenerationInput(prompt="Hello"))
+STREAM_BODY = {"model": "chat", "prompt": "Hello", "stream": True}
+
+
+def generations_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}/v1/text-generations"
+
+
+def event_names(body: str) -> list[str]:
+    """Return the names of the complete server-sent events in `body`."""
+    events = body.split("\n\n")[:-1]
+    return [event.split("\n")[0].removeprefix("event: ") for event in events]
 
 
 def config(
@@ -102,13 +113,20 @@ async def test_openai_timeout_produces_one_gemini_answer_over_http(
         assert len(gemini.requests) == 1
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"model": "chat", "prompt": "Hello"}',
+        b'{"model": "chat", "prompt": "Hello", "stream": true}',
+    ],
+    ids=["single", "stream"],
+)
 async def test_client_disconnect_stops_the_provider_call_and_fallback(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> None:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv(EnvVar.OPENAI_API_KEY, API_KEY)
     monkeypatch.setenv(EnvVar.GEMINI_API_KEY, API_KEY)
-    body = b'{"model": "chat", "prompt": "Hello"}'
     async with serve() as openai, serve() as gemini:
         openai.hang = True
         gemini.body = GEMINI.success
@@ -130,6 +148,77 @@ async def test_client_disconnect_stops_the_provider_call_and_fallback(
 
         # The server has shut down, so no fallback can still be on its way.
         assert gemini.requests == []
+
+
+async def test_stream_falls_back_before_the_first_event_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv(EnvVar.OPENAI_API_KEY, API_KEY)
+    monkeypatch.setenv(EnvVar.GEMINI_API_KEY, API_KEY)
+    async with serve() as openai, serve() as gemini:
+        openai.hang = True
+        gemini.events = [*GEMINI.stream_text, GEMINI.stream_stop]
+        app = create_app(config(openai.url, gemini.url))
+
+        async with run_server(app) as port, httpx2.AsyncClient() as client:
+            response = await client.post(generations_url(port), json=STREAM_BODY)
+
+        assert response.status_code == HTTPStatus.OK
+        assert event_names(response.text) == ["delta", "delta", "end"]
+        assert len(openai.requests) == len(gemini.requests) == 1
+
+
+async def test_stream_interrupted_upstream_ends_with_an_error_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv(EnvVar.OPENAI_API_KEY, API_KEY)
+    monkeypatch.setenv(EnvVar.GEMINI_API_KEY, API_KEY)
+    async with serve() as openai, serve() as gemini:
+        openai.events = OPENAI.stream_text
+        openai.drop = True
+        app = create_app(config(openai.url, gemini.url))
+
+        async with run_server(app) as port, httpx2.AsyncClient() as client:
+            response = await client.post(generations_url(port), json=STREAM_BODY)
+
+        assert response.status_code == HTTPStatus.OK
+        assert event_names(response.text) == ["delta", "delta", "error"]
+        assert gemini.requests == []
+
+
+async def test_client_disconnect_during_a_stream_stops_the_provider_call(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv(EnvVar.OPENAI_API_KEY, API_KEY)
+    monkeypatch.setenv(EnvVar.GEMINI_API_KEY, API_KEY)
+    async with serve() as openai, serve() as gemini:
+        openai.events = OPENAI.stream_text
+        openai.hang = True
+        app = create_app(config(openai.url, gemini.url, PROMPT_SECONDS * 2))
+
+        async with run_server(app) as port, asyncio.timeout(PROMPT_SECONDS):
+            async with (
+                httpx2.AsyncClient() as client,
+                client.stream(
+                    "POST", generations_url(port), json=STREAM_BODY
+                ) as response,
+            ):
+                # The provider never finishes, so the text must arrive before the end.
+                received = ""
+                async for text in response.aiter_text():
+                    received += text
+                    if event_names(received) == ["delta", "delta"]:
+                        break
+                assert not openai.client_left.is_set()
+
+            await openai.client_left.wait()
+
+        assert gemini.requests == []
+        # A client leaving is normal, not a server error.
+        assert caplog.records == []
 
 
 async def test_closes_every_client_on_exit(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,4 +1,6 @@
-from collections.abc import AsyncIterator, Callable
+import json
+import re
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Any
@@ -10,7 +12,10 @@ from aegis_llm.api.app import create_app, create_app_from_environment, get_gatew
 from aegis_llm.constants import EnvVar, ErrorKind, FinishReason
 from aegis_llm.models import (
     MAX_PROMPT_CHARACTERS,
+    Capability,
     InferenceResult,
+    TextDelta,
+    TextEnd,
     TextGenerationInput,
     TextGenerationOutput,
     Usage,
@@ -19,8 +24,10 @@ from aegis_llm.orchestrator import Orchestrator
 from aegis_llm.providers.base import LLMProvider
 from fakes import (
     MODEL,
+    TEXT,
     TEXT_STREAM,
     FakeProvider,
+    FakeStreamProvider,
     config,
     deployment,
     failure,
@@ -31,12 +38,15 @@ from fakes import (
 
 GENERATIONS = "/v1/text-generations"
 BODY = {"model": MODEL, "prompt": "Hello"}
+STREAM_BODY = BODY | {"stream": True}
 
 
 @asynccontextmanager
-async def client_for(provider: LLMProvider) -> AsyncIterator[httpx2.AsyncClient]:
+async def client_for(
+    provider: LLMProvider, capabilities: Iterable[Capability] = (TEXT, TEXT_STREAM)
+) -> AsyncIterator[httpx2.AsyncClient]:
     """An HTTP client for the API, with one fake deployment behind it."""
-    target = deployment("secret-deployment")
+    target = deployment("secret-deployment", capabilities=capabilities)
     app = create_app(config(target))
 
     async def fake_gateway() -> Orchestrator:
@@ -86,7 +96,12 @@ async def test_lists_models_without_revealing_deployments() -> None:
 
     assert response.json() == {
         "models": [
-            {"id": MODEL, "description": "Fake", "operations": ["text_generation"]}
+            {
+                "id": MODEL,
+                "description": "Fake",
+                "operations": ["text_generation"],
+                "streaming_operations": ["text_generation"],
+            }
         ]
     }
 
@@ -98,6 +113,7 @@ async def test_lists_models_without_revealing_deployments() -> None:
         (BODY | {"prompt": "s3cret" * MAX_PROMPT_CHARACTERS}, "prompt"),
         (BODY | {"max_output_tokens": 0}, "max_output_tokens"),
         (BODY | {"max_output_tokens": "50"}, "max_output_tokens"),
+        (BODY | {"stream": "true"}, "stream"),
         (BODY | {"temperature": 1}, "temperature"),
         ("not an object", None),
     ],
@@ -106,6 +122,7 @@ async def test_lists_models_without_revealing_deployments() -> None:
         "too long",
         "out of range",
         "wrong type",
+        "wrong type for stream",
         "unknown option",
         "not an object",
     ],
@@ -216,14 +233,95 @@ async def test_an_unexpected_exception_keeps_the_error_format() -> None:
     assert "s3cret" not in response.text
 
 
-async def test_does_not_advertise_streaming_before_it_works() -> None:
-    app = create_app(config(deployment("d", capabilities=[TEXT_STREAM])))
-    async with httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=app), base_url="http://test"
-    ) as client:
+async def test_lists_each_delivery_mode_separately() -> None:
+    async with client_for(FakeProvider(result("unused")), [TEXT]) as client:
         response = await client.get("/v1/models")
 
-    assert response.json()["models"][0]["operations"] == []
+    model = response.json()["models"][0]
+    assert model["operations"] == ["text_generation"]
+    assert model["streaming_operations"] == []
+
+
+async def test_streams_server_sent_events() -> None:
+    provider = FakeStreamProvider(
+        TextDelta("Hel\n"),
+        TextDelta("lo"),
+        TextEnd(FinishReason.STOP, Usage(input_tokens=3, output_tokens=None)),
+    )
+    async with client_for(provider) as client:
+        response = await client.post(GENERATIONS, json=STREAM_BODY)
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.text == (
+        'event: delta\ndata: {"text":"Hel\\n"}\n\n'
+        'event: delta\ndata: {"text":"lo"}\n\n'
+        'event: end\ndata: {"finish_reason":"stop",'
+        '"usage":{"input_tokens":3,"output_tokens":null}}\n\n'
+    )
+    assert provider.closed
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected", "status"),
+    [
+        (ErrorKind.CONNECTION, ErrorKind.ALL_DEPLOYMENTS_FAILED, 503),
+        (ErrorKind.PROVIDER_AUTHENTICATION, ErrorKind.PROVIDER_AUTHENTICATION, 500),
+    ],
+)
+async def test_a_failure_before_the_first_event_is_an_ordinary_error(
+    kind: ErrorKind, expected: ErrorKind, status: int
+) -> None:
+    async with client_for(FakeStreamProvider(failure(kind))) as client:
+        response = await client.post(GENERATIONS, json=STREAM_BODY)
+
+    assert response.status_code == status
+    assert response.headers["content-type"] == "application/json"
+    assert response.json()["error"]["code"] == expected
+
+
+async def test_rejects_a_stream_that_no_deployment_supports() -> None:
+    provider = FakeStreamProvider(TextEnd(FinishReason.STOP))
+    async with client_for(provider, [TEXT]) as client:
+        response = await client.post(GENERATIONS, json=STREAM_BODY)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == ErrorKind.UNSUPPORTED_CAPABILITY
+    assert provider.requests == []
+
+
+async def test_a_failure_after_the_first_event_ends_with_one_error_event(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = FakeStreamProvider(TextDelta("Hel"), ValueError("s3cret"))
+    async with client_for(provider) as client:
+        response = await client.post(GENERATIONS, json=STREAM_BODY)
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.text == (
+        'event: delta\ndata: {"text":"Hel"}\n\n'
+        'event: error\ndata: {"error":{"code":"internal",'
+        '"message":"The gateway failed unexpectedly.","details":[]}}\n\n'
+    )
+    assert "ValueError" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+async def test_documents_the_stream() -> None:
+    async with client_for(FakeProvider(result("unused"))) as client:
+        schema = (await client.get("/openapi.json")).json()
+
+    success = schema["paths"][GENERATIONS]["post"]["responses"]["200"]
+    stream = success["content"]["text/event-stream"]
+    names = [
+        event["properties"]["event"]["const"] for event in stream["itemSchema"]["oneOf"]
+    ]
+    assert names == ["delta", "end", "error"]
+    assert stream["examples"].keys() == {"complete", "interrupted"}
+    # The ordinary response stays documented next to it.
+    assert "schema" in success["content"]["application/json"]
+    references = set(re.findall(r'"#/components/schemas/(\w+)"', json.dumps(schema)))
+    assert references <= schema["components"]["schemas"].keys()
 
 
 def test_starts_from_the_starter_configuration(

@@ -34,9 +34,21 @@ _EXAMPLE_DETAILS = {
 }
 
 
-def _body(kind: ErrorKind, details: Sequence[ErrorDetail] = ()) -> dict[str, Any]:
+def error_response(
+    kind: ErrorKind, details: Sequence[ErrorDetail] = ()
+) -> ErrorResponse:
     error = ErrorBody(code=kind, message=MESSAGES[kind], details=list(details))
-    return ErrorResponse(error=error).model_dump(mode="json")
+    return ErrorResponse(error=error)
+
+
+def log_failure(error: GatewayError) -> None:
+    # Only the cause's type: its text may quote a prompt or a credential.
+    cause = type(error.__cause__).__name__ if error.__cause__ else "none"
+    _logger.error("Request failed: %s (cause: %s)", error.kind, cause)
+
+
+def _body(kind: ErrorKind, details: Sequence[ErrorDetail] = ()) -> dict[str, Any]:
+    return error_response(kind, details).model_dump(mode="json")
 
 
 def _respond(kind: ErrorKind, details: Sequence[ErrorDetail] = ()) -> JSONResponse:
@@ -65,9 +77,7 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(GatewayError)
     async def handle_gateway_error(_: Request, error: GatewayError) -> JSONResponse:
         if _STATUS_BY_KIND[error.kind].is_server_error:
-            # Only the cause's type: its text may quote a prompt or a credential.
-            cause = type(error.__cause__).__name__ if error.__cause__ else "none"
-            _logger.error("Request failed: %s (cause: %s)", error.kind, cause)
+            log_failure(error)
         return _respond(error.kind)
 
     @app.exception_handler(RequestValidationError)

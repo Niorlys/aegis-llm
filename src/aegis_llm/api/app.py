@@ -18,8 +18,9 @@ from aegis_llm.api.schemas import (
     TextGenerationResponse,
     TokenUsage,
 )
-from aegis_llm.config import DEFAULT_CONFIG_PATH, GatewayConfig, load_config
-from aegis_llm.constants import DeliveryMode, EnvVar, ErrorKind
+from aegis_llm.api.streams import EventStreamResponse, stream_responses
+from aegis_llm.config import DEFAULT_CONFIG_PATH, GatewayConfig, Route, load_config
+from aegis_llm.constants import DeliveryMode, EnvVar, ErrorKind, Operation
 from aegis_llm.errors import GatewayError
 from aegis_llm.gateway import open_gateway
 from aegis_llm.models import (
@@ -58,31 +59,30 @@ def create_app(config: GatewayConfig) -> FastAPI:
     @app.post(
         "/v1/text-generations",
         summary="Generate text",
-        responses=error_responses(),
+        response_model=TextGenerationResponse,
+        responses=stream_responses() | error_responses(),
     )
     async def generate_text(
         request: Request,
         body: TextGenerationRequest,
         gateway: Annotated[Orchestrator, Depends(get_gateway)],
-    ) -> TextGenerationResponse:
+    ) -> TextGenerationResponse | EventStreamResponse:
         inference = InferenceRequest(
             body.model,
             TextGenerationInput(
                 prompt=body.prompt, max_output_tokens=body.max_output_tokens
             ),
+            DeliveryMode.STREAM if body.stream else DeliveryMode.SINGLE,
         )
+        if body.stream:
+            return EventStreamResponse(gateway.stream(inference))
         result = await cancel_on_disconnect(request, gateway.run(inference))
         if not isinstance(result.output, TextGenerationOutput):
             raise GatewayError(ErrorKind.INTERNAL)
-        usage = result.usage
         return TextGenerationResponse(
             text=result.output.text,
             finish_reason=result.output.finish_reason,
-            usage=TokenUsage(
-                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
-            )
-            if usage
-            else None,
+            usage=TokenUsage.of(result.usage),
         )
 
     return app
@@ -97,20 +97,24 @@ def create_app_from_environment() -> FastAPI:
 def _list_models(config: GatewayConfig) -> ModelList:
     """Describe the routes without revealing their deployments."""
     capabilities = {d.id: d.capabilities for d in config.deployments}
+
+    def operations(route: Route, mode: DeliveryMode) -> list[Operation]:
+        return sorted(
+            {
+                capability.operation
+                for id_ in route.deployments
+                for capability in capabilities[id_]
+                if capability.delivery_mode == mode
+            }
+        )
+
     return ModelList(
         models=[
             Model(
                 id=alias,
                 description=route.description,
-                operations=sorted(
-                    {
-                        capability.operation
-                        for id_ in route.deployments
-                        for capability in capabilities[id_]
-                        # The only mode the API offers so far.
-                        if capability.delivery_mode == DeliveryMode.SINGLE
-                    }
-                ),
+                operations=operations(route, DeliveryMode.SINGLE),
+                streaming_operations=operations(route, DeliveryMode.STREAM),
             )
             for alias, route in config.routes.items()
         ]

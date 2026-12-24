@@ -1,6 +1,6 @@
 # Aegis LLM
 
-A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: it generates text over HTTP, without streaming or client authentication yet.
+A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: it generates text over HTTP, complete or streamed, without client authentication yet.
 
 ## Install
 
@@ -56,12 +56,40 @@ curl http://127.0.0.1:8000/v1/text-generations \
 
 Before exposing the server beyond your machine, read the [known gaps](#known-gaps).
 
+### Stream the answer
+
+Set `stream` to `true` to receive the text as server-sent events while it is generated. In `GET /v1/models`, `streaming_operations` shows which models support it.
+
+```bash
+curl --no-buffer http://127.0.0.1:8000/v1/text-generations \
+  --json '{"model": "chat", "prompt": "Write a haiku about the sea.", "stream": true}'
+```
+
+```text
+event: delta
+data: {"text":"Salt wind, "}
+
+event: delta
+data: {"text":"endless blue"}
+
+event: end
+data: {"finish_reason":"stop","usage":{"input_tokens":12,"output_tokens":48}}
+```
+
+| Event | Meaning |
+| --- | --- |
+| `delta` | The next piece of text. Join them in order. |
+| `end` | The model stopped, and `finish_reason` says why. Always the last event. |
+| `error` | The answer was interrupted. Always the last event, with the same `error` object as other failures. |
+
+**Check that `end` arrives.** If the stream stops without it, treat the text as partial. Failures before the first event are ordinary JSON errors with their usual status code.
+
 ## Known gaps
 
 - **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. Keep it on a trusted network.
 - **No rate limits or budgets.** Prompt and output sizes are limited per request, but the number of requests is not.
 - **No limit on the raw request size.** The prompt limit applies only after the whole body has been read. Put a proxy with a body size limit in front of the server.
-- **No streaming.** Clients receive the complete answer at once.
+- **No time limit on slow readers.** A client that stays connected but stops reading a stream can hold its provider connection open past the request time limit.
 - **No automatic retries.** Each deployment is tried at most once per request.
 
 ## Design trade-offs
@@ -76,6 +104,7 @@ Before exposing the server beyond your machine, read the [known gaps](#known-gap
 
 ### Failures
 
+- **A stream that has started never falls back.** Another model's text would not continue the same answer, so the client gets an `error` event and can try again.
 - **Configuration mistakes stop the request.** Aegis does not fall back when a provider rejects its credentials or model name, so that the mistake is noticed.
 - **Refusals are successful responses.** They have the finish reason `refusal` and never trigger fallback.
 - **Time limits are cooperative.** Aegis cancels a slow provider call, but cannot force it to stop. A response can be late if the call is slow to clean up.

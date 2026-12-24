@@ -1,5 +1,7 @@
 """Request and response bodies. Changing them can break clients."""
 
+from typing import Annotated, Self
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from aegis_llm.constants import ErrorKind, FinishReason, Operation
@@ -8,6 +10,7 @@ from aegis_llm.models import (
     MAX_OUTPUT_TOKENS,
     MAX_PROMPT_CHARACTERS,
     MIN_OUTPUT_TOKENS,
+    Usage,
 )
 
 
@@ -32,6 +35,10 @@ class TextGenerationRequest(BaseModel):
             " low limit can leave no visible text."
         ),
     )
+    stream: bool = Field(
+        default=False,
+        description="Send the text as server-sent events while it is generated.",
+    )
 
 
 class TokenUsage(BaseModel):
@@ -40,24 +47,53 @@ class TokenUsage(BaseModel):
         description="Includes any hidden reasoning.", examples=[48]
     )
 
+    @classmethod
+    def of(cls, usage: Usage | None) -> Self | None:
+        if usage is None:
+            return None
+        return cls(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
 
-class TextGenerationResponse(BaseModel):
-    text: str = Field(examples=["Salt wind, endless blue"])
-    finish_reason: FinishReason = Field(
+
+_FinishReason = Annotated[
+    FinishReason,
+    Field(
         description=(
             "`stop`: complete. `length`: cut off by the token limit."
             " `refusal`: declined for safety reasons, possibly with no text."
         )
-    )
-    usage: TokenUsage | None = Field(
-        description="Null when the provider did not report it."
-    )
+    ),
+]
+_ReportedUsage = Annotated[
+    TokenUsage | None, Field(description="Null when the provider did not report it.")
+]
+
+
+class TextGenerationResponse(BaseModel):
+    text: str = Field(examples=["Salt wind, endless blue"])
+    finish_reason: _FinishReason
+    usage: _ReportedUsage
+
+
+class TextDeltaData(BaseModel):
+    """The next piece of a streamed answer."""
+
+    text: str = Field(examples=["Salt wind, "])
+
+
+class TextEndData(BaseModel):
+    """How a streamed answer ended."""
+
+    finish_reason: _FinishReason
+    usage: _ReportedUsage
 
 
 class Model(BaseModel):
     id: str = Field(description="The alias to send as `model`.", examples=["chat"])
     description: str = Field(examples=["General-purpose text generation"])
     operations: list[Operation]
+    streaming_operations: list[Operation] = Field(
+        description="The operations that accept `stream: true`."
+    )
 
 
 class ModelList(BaseModel):

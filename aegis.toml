@@ -10,9 +10,12 @@ deployments = ["openai-primary", "gemini-backup"]
 [[deployments]]
 id = "openai-primary"
 provider = "openai"
-upstream_model = "gpt-5.4-nano"
+upstream_model = "gpt-6-luna"
 credential = "OPENAI_API_KEY"
-capabilities = [{ operation = "text_generation", delivery_mode = "single" }]
+capabilities = [
+  { operation = "text_generation", delivery_mode = "single" },
+  { operation = "text_generation", delivery_mode = "stream" },
+]
 # Lower numbers are tried first.
 priority = 0
 
@@ -21,5 +24,8 @@ id = "gemini-backup"
 provider = "gemini"
 upstream_model = "gemini-3.8-flash"
 credential = "GEMINI_API_KEY"
-capabilities = [{ operation = "text_generation", delivery_mode = "single" }]
+capabilities = [
+  { operation = "text_generation", delivery_mode = "single" },
+  { operation = "text_generation", delivery_mode = "stream" },
+]
 priority = 1
