@@ -40,6 +40,13 @@ Then replace the placeholder keys in `.env`. Git ignores that file.
 
 [aegis.toml](aegis.toml) defines the models that clients can use, and which deployments serve them. Set `AEGIS_CONFIG` to use a different file.
 
+To change how soon a failing deployment is paused, add these settings at the top of the file, above `[routes.chat]`. The values shown are the defaults:
+
+```toml
+circuit_failure_threshold = 5
+circuit_pause_seconds = 30
+```
+
 ## Run
 
 ```bash
@@ -90,6 +97,7 @@ data: {"finish_reason":"stop","usage":{"input_tokens":12,"output_tokens":48}}
 - **No rate limits or budgets.** Prompt and output sizes are limited per request, but the number of requests is not.
 - **No limit on the raw request size.** The prompt limit applies only after the whole body has been read. Put a proxy with a body size limit in front of the server.
 - **No time limit on slow readers.** A client that stays connected but stops reading a stream can hold its provider connection open past the request time limit.
+- **Provider health is not shared.** Each server process counts failures separately, and forgets them when it restarts.
 - **No automatic retries.** Each deployment is tried at most once per request.
 
 ## Design trade-offs
@@ -104,6 +112,7 @@ data: {"finish_reason":"stop","usage":{"input_tokens":12,"output_tokens":48}}
 
 ### Failures
 
+- **A deployment that keeps failing is paused.** After 5 temporary failures in a row, Aegis skips it for 30 seconds, then lets one request try it. If every deployment of a model is paused, requests fail at once, even if one has just recovered.
 - **A stream that has started never falls back.** Another model's text would not continue the same answer, so the client gets an `error` event and can try again.
 - **Configuration mistakes stop the request.** Aegis does not fall back when a provider rejects its credentials or model name, so that the mistake is noticed.
 - **Refusals are successful responses.** They have the finish reason `refusal` and never trigger fallback.

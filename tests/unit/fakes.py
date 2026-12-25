@@ -31,6 +31,9 @@ MODEL = "chat"
 REQUEST_TIMEOUT_SECONDS = 10.0
 ATTEMPT_TIMEOUT_SECONDS = 4.0
 TTFT_TIMEOUT_SECONDS = 3.0
+CIRCUIT_FAILURE_THRESHOLD = 3
+# Shorter than an attempt, so that a trial can outlast it.
+CIRCUIT_PAUSE_SECONDS = 2.0
 
 TEXT = Capability(Operation.TEXT_GENERATION, DeliveryMode.SINGLE)
 TEXT_STREAM = Capability(Operation.TEXT_GENERATION, DeliveryMode.STREAM)
@@ -166,6 +169,8 @@ def config(*deployments: Deployment) -> GatewayConfig:
         request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
         attempt_timeout_seconds=ATTEMPT_TIMEOUT_SECONDS,
         ttft_timeout_seconds=TTFT_TIMEOUT_SECONDS,
+        circuit_failure_threshold=CIRCUIT_FAILURE_THRESHOLD,
+        circuit_pause_seconds=CIRCUIT_PAUSE_SECONDS,
     )
 
 

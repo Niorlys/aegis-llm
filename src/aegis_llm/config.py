@@ -18,13 +18,16 @@ DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 25.0
 # Time to first token: how long a stream may take to produce its first text. Models
 # that reason first can need most of it.
 DEFAULT_TTFT_TIMEOUT_SECONDS = 20.0
+# How many temporary failures in a row pause a deployment, and for how long.
+DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 5
+DEFAULT_CIRCUIT_PAUSE_SECONDS = 30.0
 
 if DEFAULT_ATTEMPT_TIMEOUT_SECONDS >= DEFAULT_REQUEST_TIMEOUT_SECONDS:
     raise ValueError("The default attempt timeout must be shorter than the request's.")
 if DEFAULT_TTFT_TIMEOUT_SECONDS > DEFAULT_ATTEMPT_TIMEOUT_SECONDS:
     raise ValueError("The default TTFT timeout must fit within an attempt.")
 
-_TimeoutSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+_Seconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
 def _duplicates(ids: tuple[str, ...]) -> list[str]:
@@ -48,11 +51,15 @@ class GatewayConfig(BaseModel):
     deployments: tuple[Deployment, ...] = Field(min_length=1)
     # Keyed by public model alias.
     routes: dict[str, Route] = Field(min_length=1)
-    request_timeout_seconds: _TimeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
-    attempt_timeout_seconds: _TimeoutSeconds = DEFAULT_ATTEMPT_TIMEOUT_SECONDS
+    request_timeout_seconds: _Seconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
+    attempt_timeout_seconds: _Seconds = DEFAULT_ATTEMPT_TIMEOUT_SECONDS
     # Replaces the attempt timeout for streams. Once text has arrived, only the
     # request timeout applies.
-    ttft_timeout_seconds: _TimeoutSeconds = DEFAULT_TTFT_TIMEOUT_SECONDS
+    ttft_timeout_seconds: _Seconds = DEFAULT_TTFT_TIMEOUT_SECONDS
+    circuit_failure_threshold: int = Field(
+        default=DEFAULT_CIRCUIT_FAILURE_THRESHOLD, ge=1
+    )
+    circuit_pause_seconds: _Seconds = DEFAULT_CIRCUIT_PAUSE_SECONDS
 
     @model_validator(mode="after")
     def _check_timeouts(self) -> Self:

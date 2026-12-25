@@ -34,7 +34,11 @@ def build_gateway(
     return Orchestrator(
         Router(config),
         Executor(
-            providers, config.attempt_timeout_seconds, config.ttft_timeout_seconds
+            providers,
+            attempt_timeout_seconds=config.attempt_timeout_seconds,
+            ttft_timeout_seconds=config.ttft_timeout_seconds,
+            circuit_failure_threshold=config.circuit_failure_threshold,
+            circuit_pause_seconds=config.circuit_pause_seconds,
         ),
         config.request_timeout_seconds,
     )

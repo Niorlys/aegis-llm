@@ -4,22 +4,11 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AbstractAsyncContextManager, aclosing
 
-from aegis_llm.constants import DeliveryMode, ErrorKind
+from aegis_llm.constants import TEMPORARY_ERRORS, DeliveryMode, ErrorKind
 from aegis_llm.errors import GatewayError
 from aegis_llm.executor import Executor
 from aegis_llm.models import InferenceEvent, InferenceRequest, InferenceResult
 from aegis_llm.router import Router
-
-# Failures of one deployment that another deployment may not share. Everything
-# else stops routing.
-_FALLBACK_KINDS = frozenset(
-    {
-        ErrorKind.TIMEOUT,
-        ErrorKind.CONNECTION,
-        ErrorKind.UPSTREAM_UNAVAILABLE,
-        ErrorKind.RATE_LIMITED,
-    }
-)
 
 
 class Orchestrator:
@@ -39,7 +28,7 @@ class Orchestrator:
             try:
                 return await self._executor.execute(deployment, request, deadline)
             except GatewayError as error:
-                if error.kind not in _FALLBACK_KINDS:
+                if error.kind not in TEMPORARY_ERRORS:
                     raise
                 last_error = error
         raise GatewayError(ErrorKind.ALL_DEPLOYMENTS_FAILED) from last_error
@@ -70,7 +59,7 @@ class Orchestrator:
                 try:
                     first = await anext(events)
                 except GatewayError as error:
-                    if error.kind not in _FALLBACK_KINDS:
+                    if error.kind not in TEMPORARY_ERRORS:
                         raise
                     last_error = error
                     continue

@@ -76,6 +76,8 @@ def test_parses_plain_data() -> None:
             "must not exceed",
         ),
         ({"attempt_timeout_seconds": 0}, "greater than 0"),
+        ({"circuit_failure_threshold": 0}, "greater than or equal to 1"),
+        ({"circuit_pause_seconds": 0}, "greater than 0"),
         ({"request_timeout_seconds": float("inf")}, "finite number"),
         ({"unknown_setting": True}, "Extra inputs are not permitted"),
     ],

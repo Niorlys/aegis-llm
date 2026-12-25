@@ -2,22 +2,24 @@
 
 import asyncio
 import math
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
+from contextlib import aclosing, contextmanager
 
-from aegis_llm.constants import ErrorKind
+from aegis_llm.circuit_breaker import CircuitBreaker
+from aegis_llm.constants import TEMPORARY_ERRORS, ErrorKind
 from aegis_llm.errors import GatewayError
 from aegis_llm.models import (
     Deployment,
     InferenceEvent,
     InferenceRequest,
     InferenceResult,
+    TextEnd,
 )
 from aegis_llm.providers.base import LLMProvider
 
 
 class Executor:
-    """Makes single attempts.
+    """Makes single attempts, and skips deployments that keep failing.
 
     A `deadline` is a time on the running event loop's monotonic clock. Every
     failure is raised as a `GatewayError`. Cancellation propagates unchanged.
@@ -26,37 +28,84 @@ class Executor:
     def __init__(
         self,
         providers: Mapping[str, LLMProvider],
+        *,
         attempt_timeout_seconds: float,
         ttft_timeout_seconds: float,
+        circuit_failure_threshold: int,
+        circuit_pause_seconds: float,
     ) -> None:
         """Take one adapter per deployment, keyed by deployment ID."""
         self._providers = providers
         self._attempt_timeout_seconds = attempt_timeout_seconds
         self._ttft_timeout_seconds = ttft_timeout_seconds
+        self._breakers = {
+            id_: CircuitBreaker(circuit_failure_threshold, circuit_pause_seconds)
+            for id_ in providers
+        }
 
     async def execute(
         self, deployment: Deployment, request: InferenceRequest, deadline: float
     ) -> InferenceResult:
         """Call the deployment's adapter once, and return the complete result."""
         provider = self._providers[deployment.id]
-        return await _bounded(
-            lambda: provider.invoke(request), self._attempt_timeout_seconds, deadline
-        )
+        breaker = self._breakers[deployment.id]
+        with _guarded(breaker, deadline) as generation:
+            result = await _bounded(
+                lambda: provider.invoke(request),
+                self._attempt_timeout_seconds,
+                deadline,
+            )
+            breaker.record_success(generation)
+            return result
 
     async def stream(
         self, deployment: Deployment, request: InferenceRequest, deadline: float
     ) -> AsyncGenerator[InferenceEvent]:
         """Call the deployment's adapter once, and yield at least one event."""
+        provider = self._providers[deployment.id]
+        breaker = self._breakers[deployment.id]
         limit_seconds = self._ttft_timeout_seconds
-        async with aclosing(self._providers[deployment.id].stream(request)) as events:
-            # Limit each step on its own. A timeout around a `yield` would also
-            # interrupt the code that consumes the events.
-            while event := await _bounded(
-                lambda: anext(events, None), limit_seconds, deadline
-            ):
-                yield event
-                # Only the deadline limits a stream that has started.
-                limit_seconds = math.inf
+        with _guarded(breaker, deadline) as generation:
+            async with aclosing(provider.stream(request)) as events:
+                # Limit each step on its own. A timeout around a `yield` would also
+                # interrupt the code that consumes the events.
+                while event := await _bounded(
+                    lambda: anext(events, None), limit_seconds, deadline
+                ):
+                    # Record before the `yield`, because the consumer may be slow or
+                    # never come back.
+                    if isinstance(event, TextEnd):
+                        breaker.record_success(generation)
+                    else:
+                        breaker.record_progress(generation)
+                    yield event
+                    # Only the deadline limits a stream that has started.
+                    limit_seconds = math.inf
+
+
+@contextmanager
+def _guarded(breaker: CircuitBreaker, deadline: float) -> Iterator[int]:
+    """Yield the attempt's generation, or raise if it must not start.
+
+    Temporary errors are recorded as failures. Other errors and cancellation say
+    nothing about the deployment's health. The caller records success.
+    """
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    # Check this first, so that an expired request reports the right error.
+    if now >= deadline:
+        raise GatewayError(ErrorKind.DEADLINE_EXCEEDED)
+    generation = breaker.start(now)
+    if generation is None:
+        raise GatewayError(ErrorKind.UPSTREAM_UNAVAILABLE)
+    try:
+        yield generation
+    except GatewayError as error:
+        if error.kind in TEMPORARY_ERRORS:
+            breaker.record_failure(generation, loop.time())
+        raise
+    finally:
+        breaker.release(generation)
 
 
 async def _bounded[T](

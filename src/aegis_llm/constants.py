@@ -80,3 +80,16 @@ class ErrorKind(StrEnum):
     ALL_DEPLOYMENTS_FAILED = "all_deployments_failed"
     # A defect in Aegis, such as an exception an adapter did not map
     INTERNAL = "internal"
+
+
+# Failures of one deployment that may soon pass, and that another deployment may not
+# share. They allow fallback and count toward pausing the deployment. Everything else
+# stops routing.
+TEMPORARY_ERRORS = frozenset(
+    {
+        ErrorKind.TIMEOUT,
+        ErrorKind.CONNECTION,
+        ErrorKind.UPSTREAM_UNAVAILABLE,
+        ErrorKind.RATE_LIMITED,
+    }
+)

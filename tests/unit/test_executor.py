@@ -9,17 +9,26 @@ from aegis_llm.executor import Executor
 from aegis_llm.providers.base import LLMProvider
 from fakes import (
     ATTEMPT_TIMEOUT_SECONDS,
+    CIRCUIT_FAILURE_THRESHOLD,
+    CIRCUIT_PAUSE_SECONDS,
     REQUEST,
     TTFT_TIMEOUT_SECONDS,
     FakeProvider,
     deployment,
+    failure,
     hanging_provider,
     result,
 )
 
 
 def executor_for(provider: LLMProvider) -> Executor:
-    return Executor({"d": provider}, ATTEMPT_TIMEOUT_SECONDS, TTFT_TIMEOUT_SECONDS)
+    return Executor(
+        {"d": provider},
+        attempt_timeout_seconds=ATTEMPT_TIMEOUT_SECONDS,
+        ttft_timeout_seconds=TTFT_TIMEOUT_SECONDS,
+        circuit_failure_threshold=CIRCUIT_FAILURE_THRESHOLD,
+        circuit_pause_seconds=CIRCUIT_PAUSE_SECONDS,
+    )
 
 
 async def test_does_not_call_the_provider_after_the_deadline() -> None:
@@ -32,6 +41,28 @@ async def test_does_not_call_the_provider_after_the_deadline() -> None:
 
     assert caught.value.kind == ErrorKind.DEADLINE_EXCEEDED
     assert provider.requests == []
+
+
+async def test_an_expired_request_does_not_use_up_a_trial() -> None:
+    loop = asyncio.get_running_loop()
+    provider = FakeProvider(failure(ErrorKind.CONNECTION))
+    executor = executor_for(provider)
+
+    async def attempt(budget_seconds: float) -> ErrorKind:
+        with pytest.raises(GatewayError) as caught:
+            await executor.execute(
+                deployment("d"), REQUEST, loop.time() + budget_seconds
+            )
+        return caught.value.kind
+
+    for _ in range(CIRCUIT_FAILURE_THRESHOLD):
+        await attempt(1)
+    # Also while the deployment is paused, the deadline is the reason to report.
+    assert await attempt(0) == ErrorKind.DEADLINE_EXCEEDED
+    await asyncio.sleep(CIRCUIT_PAUSE_SECONDS)
+    assert await attempt(0) == ErrorKind.DEADLINE_EXCEEDED
+
+    assert await attempt(1) == ErrorKind.CONNECTION
 
 
 async def test_reports_the_deadline_when_it_ends_the_attempt() -> None:
