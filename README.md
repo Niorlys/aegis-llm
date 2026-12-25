@@ -40,13 +40,6 @@ Then replace the placeholder keys in `.env`. Git ignores that file.
 
 [aegis.toml](aegis.toml) defines the models that clients can use, and which deployments serve them. Set `AEGIS_CONFIG` to use a different file.
 
-To change how soon a failing deployment is paused, add these settings at the top of the file, above `[routes.chat]`. The values shown are the defaults:
-
-```toml
-circuit_failure_threshold = 5
-circuit_pause_seconds = 30
-```
-
 ## Run
 
 ```bash
@@ -91,13 +84,47 @@ data: {"finish_reason":"stop","usage":{"input_tokens":12,"output_tokens":48}}
 
 **Check that `end` arrives.** If the stream stops without it, treat the text as partial. Failures before the first event are ordinary JSON errors with their usual status code.
 
+## Circuit breaker
+
+Fallback rescues one request when a provider fails. The circuit breaker helps the requests after it: it remembers that a deployment has been failing and skips it, so that they do not repeat the same wait.
+
+Each deployment has its own circuit, which is in one of three states:
+
+| State | What happens |
+| --- | --- |
+| Closed | Normal. Requests use the deployment. |
+| Open | The deployment failed 5 times in a row. Requests skip it for 30 seconds and go straight to the next one. |
+| Half-open | The pause is over. One request at a time tries the deployment. Success closes the circuit, and a temporary failure opens it again. |
+
+What counts toward the 5 failures:
+
+| Outcome | Effect |
+| --- | --- |
+| Timeout, connection failure, provider outage or rate limit | Counts as a failure, even if a stream had already started. |
+| Complete answer, including a refusal or one cut off by the token limit | Resets the count. |
+| Invalid request, rejected credentials, client disconnect or expired request deadline | Ignored. It does not show whether the provider is healthy. |
+
+Single responses and streams share the count. When a stream tries a half-open deployment, its first text is enough to let other requests in. Until a request succeeds, one more failure opens the circuit again.
+
+To change the limits, add these settings at the top of `aegis.toml`, above `[routes.chat]`. The values shown are the defaults:
+
+```toml
+circuit_failure_threshold = 5
+circuit_pause_seconds = 30
+```
+
+Know its limits:
+
+- **All deployments can be paused at once.** Requests for that model then fail immediately with `all_deployments_failed`, even if a provider has just recovered.
+- **Impatient clients can hide an outage.** If clients always disconnect before Aegis's own time limit, a hanging provider never counts as failing.
+- **The state is not shared.** Each server process counts separately, and forgets everything when it restarts.
+
 ## Known gaps
 
 - **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. Keep it on a trusted network.
 - **No rate limits or budgets.** Prompt and output sizes are limited per request, but the number of requests is not.
 - **No limit on the raw request size.** The prompt limit applies only after the whole body has been read. Put a proxy with a body size limit in front of the server.
 - **No time limit on slow readers.** A client that stays connected but stops reading a stream can hold its provider connection open past the request time limit.
-- **Provider health is not shared.** Each server process counts failures separately, and forgets them when it restarts.
 - **No automatic retries.** Each deployment is tried at most once per request.
 
 ## Design trade-offs
@@ -112,7 +139,7 @@ data: {"finish_reason":"stop","usage":{"input_tokens":12,"output_tokens":48}}
 
 ### Failures
 
-- **A deployment that keeps failing is paused.** After 5 temporary failures in a row, Aegis skips it for 30 seconds, then lets one request try it. If every deployment of a model is paused, requests fail at once, even if one has just recovered.
+- **A deployment that keeps failing is paused.** See [Circuit breaker](#circuit-breaker).
 - **A stream that has started never falls back.** Another model's text would not continue the same answer, so the client gets an `error` event and can try again.
 - **Configuration mistakes stop the request.** Aegis does not fall back when a provider rejects its credentials or model name, so that the mistake is noticed.
 - **Refusals are successful responses.** They have the finish reason `refusal` and never trigger fallback.
