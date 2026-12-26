@@ -1,5 +1,9 @@
 """Remembers whether a deployment has been failing, so that requests can skip it."""
 
+import logging
+
+from aegis_llm.logs import LogEvent, log_event
+
 
 class CircuitBreaker:
     """Pauses one deployment after repeated temporary failures.
@@ -14,7 +18,10 @@ class CircuitBreaker:
     so each server process has its own.
     """
 
-    def __init__(self, failure_threshold: int, pause_seconds: float) -> None:
+    def __init__(
+        self, deployment_id: str, failure_threshold: int, pause_seconds: float
+    ) -> None:
+        self._deployment_id = deployment_id
         self._failure_threshold = failure_threshold
         self._pause_seconds = pause_seconds
         self._failures_in_a_row = 0
@@ -40,12 +47,13 @@ class CircuitBreaker:
         One more failure before the next success starts another pause.
         """
         if generation == self._generation and self._trying:
-            self._trying = False
+            self._end_trial()
             self._failures_in_a_row = self._failure_threshold - 1
 
     def record_success(self, generation: int) -> None:
         if generation == self._generation:
-            self._trying = False
+            if self._trying:
+                self._end_trial()
             self._failures_in_a_row = 0
 
     def record_failure(self, generation: int, now: float) -> None:
@@ -56,8 +64,18 @@ class CircuitBreaker:
             self._trying = False
             self._generation += 1
             self._paused_until = now + self._pause_seconds
+            log_event(
+                LogEvent.CIRCUIT_OPENED,
+                logging.WARNING,
+                deployment=self._deployment_id,
+            )
 
     def release(self, generation: int) -> None:
         """Let another attempt try, if this one was a trial without an outcome."""
         if generation == self._generation:
             self._trying = False
+
+    def _end_trial(self) -> None:
+        """Note that the deployment works again."""
+        self._trying = False
+        log_event(LogEvent.CIRCUIT_CLOSED, deployment=self._deployment_id)

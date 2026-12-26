@@ -19,6 +19,9 @@ class Router:
             for alias, route in config.routes.items()
         }
 
+    def has_model(self, alias: str) -> bool:
+        return alias in self._routes
+
     def select(self, request: InferenceRequest) -> tuple[Deployment, ...]:
         """Return at least one compatible deployment, best first."""
         route = self._routes.get(request.model)

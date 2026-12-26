@@ -119,6 +119,32 @@ Know its limits:
 - **Impatient clients can hide an outage.** If clients always disconnect before Aegis's own time limit, a hanging provider never counts as failing.
 - **The state is not shared.** Each server process counts separately, and forgets everything when it restarts.
 
+## Logs
+
+The server writes one JSON object per line to standard error. A request that fell back looks like this, without the `time` field that every line starts with:
+
+```json
+{"level": "WARNING", "event": "attempt", "request_id": "5f0c…", "deployment": "openai-primary", "outcome": "timeout", "cause": "TimeoutError", "duration_seconds": 25.0, "ttft_seconds": null}
+{"level": "INFO", "event": "attempt", "request_id": "5f0c…", "deployment": "gemini-backup", "outcome": "success", "cause": null, "duration_seconds": 1.2, "ttft_seconds": null}
+{"level": "INFO", "event": "request", "request_id": "5f0c…", "model": "chat", "operation": "text_generation", "delivery_mode": "single", "outcome": "success", "cause": null, "duration_seconds": 26.2, "ttft_seconds": null}
+```
+
+| Event | Meaning |
+| --- | --- |
+| `request` | A request ended. |
+| `attempt` | A call to one deployment ended. |
+| `attempt_skipped` | A deployment was not called, because its circuit is open. |
+| `circuit_opened`, `circuit_closed` | The [circuit breaker](#circuit-breaker) paused a deployment, or started using it again. |
+| `crash` | The API itself failed, which is a bug in Aegis. |
+
+- **`request_id`** links the lines of one request. Clients receive it in the `X-Request-ID` header of every response, so ask for it when someone reports a problem.
+- **`outcome`** is `success`, `abandoned` if the client left, or an error code. A `request` that failed with a `ttft_seconds` value had already sent part of its answer.
+- **`ttft_seconds`** is the time to first text. Only streams have it.
+- **`cause`** is the type of the underlying exception, never its message.
+- **`location`** is the module and line of Aegis code where a `crash` happened.
+
+Prompts, answers, API keys and provider messages are never logged. Requests rejected before they reach the gateway, such as those with an invalid body, appear only in the web server's own access log, which is plain text and has no request ID.
+
 ## Known gaps
 
 - **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. Keep it on a trusted network.

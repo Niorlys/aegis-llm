@@ -10,7 +10,12 @@ from typing import Annotated, cast
 from fastapi import Depends, FastAPI, Request
 
 from aegis_llm.api.disconnects import cancel_on_disconnect
-from aegis_llm.api.errors import error_responses, install_error_handlers
+from aegis_llm.api.errors import (
+    CrashMiddleware,
+    error_responses,
+    install_error_handlers,
+)
+from aegis_llm.api.request_ids import RequestIdMiddleware
 from aegis_llm.api.schemas import (
     Model,
     ModelList,
@@ -20,9 +25,9 @@ from aegis_llm.api.schemas import (
 )
 from aegis_llm.api.streams import EventStreamResponse, stream_responses
 from aegis_llm.config import DEFAULT_CONFIG_PATH, GatewayConfig, Route, load_config
-from aegis_llm.constants import DeliveryMode, EnvVar, ErrorKind, Operation
-from aegis_llm.errors import GatewayError
+from aegis_llm.constants import DeliveryMode, EnvVar, Operation
 from aegis_llm.gateway import open_gateway
+from aegis_llm.logs import configure_logging
 from aegis_llm.models import (
     InferenceRequest,
     TextGenerationInput,
@@ -50,6 +55,9 @@ def create_app(config: GatewayConfig) -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
+    # The last one added is the outermost, so crashes are logged with a request ID.
+    app.add_middleware(CrashMiddleware)
+    app.add_middleware(RequestIdMiddleware)
     models = _list_models(config)
 
     @app.get("/v1/models", summary="List the available models")
@@ -78,7 +86,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
             return EventStreamResponse(gateway.stream(inference))
         result = await cancel_on_disconnect(request, gateway.run(inference))
         if not isinstance(result.output, TextGenerationOutput):
-            raise GatewayError(ErrorKind.INTERNAL)
+            raise TypeError("Expected the output of a text generation")
         return TextGenerationResponse(
             text=result.output.text,
             finish_reason=result.output.finish_reason,
@@ -90,6 +98,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
 
 def create_app_from_environment() -> FastAPI:
     """Entry point for the server. Reads the file named by AEGIS_CONFIG."""
+    configure_logging()
     path = os.environ.get(EnvVar.AEGIS_CONFIG, DEFAULT_CONFIG_PATH)
     return create_app(load_config(Path(path)))
 

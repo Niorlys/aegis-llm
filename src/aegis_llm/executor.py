@@ -1,13 +1,15 @@
 """Runs one bounded attempt against one deployment."""
 
 import asyncio
+import logging
 import math
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
-from contextlib import aclosing, contextmanager
+from contextlib import AbstractContextManager, aclosing, contextmanager
 
 from aegis_llm.circuit_breaker import CircuitBreaker
 from aegis_llm.constants import TEMPORARY_ERRORS, ErrorKind
 from aegis_llm.errors import GatewayError
+from aegis_llm.logs import LogEvent, Measurement, log_event, measured
 from aegis_llm.models import (
     Deployment,
     InferenceEvent,
@@ -39,7 +41,7 @@ class Executor:
         self._attempt_timeout_seconds = attempt_timeout_seconds
         self._ttft_timeout_seconds = ttft_timeout_seconds
         self._breakers = {
-            id_: CircuitBreaker(circuit_failure_threshold, circuit_pause_seconds)
+            id_: CircuitBreaker(id_, circuit_failure_threshold, circuit_pause_seconds)
             for id_ in providers
         }
 
@@ -49,13 +51,17 @@ class Executor:
         """Call the deployment's adapter once, and return the complete result."""
         provider = self._providers[deployment.id]
         breaker = self._breakers[deployment.id]
-        with _guarded(breaker, deadline) as generation:
+        with (
+            _guarded(breaker, deadline, deployment) as generation,
+            _measured_attempt(deployment) as attempt,
+        ):
             result = await _bounded(
                 lambda: provider.invoke(request),
                 self._attempt_timeout_seconds,
                 deadline,
             )
             breaker.record_success(generation)
+            attempt.succeed()
             return result
 
     async def stream(
@@ -65,7 +71,10 @@ class Executor:
         provider = self._providers[deployment.id]
         breaker = self._breakers[deployment.id]
         limit_seconds = self._ttft_timeout_seconds
-        with _guarded(breaker, deadline) as generation:
+        with (
+            _guarded(breaker, deadline, deployment) as generation,
+            _measured_attempt(deployment) as attempt,
+        ):
             async with aclosing(provider.stream(request)) as events:
                 # Limit each step on its own. A timeout around a `yield` would also
                 # interrupt the code that consumes the events.
@@ -78,13 +87,20 @@ class Executor:
                         breaker.record_success(generation)
                     else:
                         breaker.record_progress(generation)
+                    attempt.observe(event)
                     yield event
                     # Only the deadline limits a stream that has started.
                     limit_seconds = math.inf
 
 
+def _measured_attempt(deployment: Deployment) -> AbstractContextManager[Measurement]:
+    return measured(LogEvent.ATTEMPT, logging.WARNING, deployment=deployment.id)
+
+
 @contextmanager
-def _guarded(breaker: CircuitBreaker, deadline: float) -> Iterator[int]:
+def _guarded(
+    breaker: CircuitBreaker, deadline: float, deployment: Deployment
+) -> Iterator[int]:
     """Yield the attempt's generation, or raise if it must not start.
 
     Temporary errors are recorded as failures. Other errors and cancellation say
@@ -97,6 +113,7 @@ def _guarded(breaker: CircuitBreaker, deadline: float) -> Iterator[int]:
         raise GatewayError(ErrorKind.DEADLINE_EXCEEDED)
     generation = breaker.start(now)
     if generation is None:
+        log_event(LogEvent.ATTEMPT_SKIPPED, deployment=deployment.id)
         raise GatewayError(ErrorKind.UPSTREAM_UNAVAILABLE)
     try:
         yield generation

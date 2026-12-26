@@ -1,6 +1,5 @@
 """Turns failures into HTTP responses, and documents them in the OpenAPI schema."""
 
-import logging
 from collections.abc import Sequence
 from http import HTTPStatus
 from typing import Any
@@ -9,12 +8,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from aegis_llm.api.schemas import ErrorBody, ErrorDetail, ErrorResponse
 from aegis_llm.constants import ErrorKind
 from aegis_llm.errors import MESSAGES, GatewayError
-
-_logger = logging.getLogger(__name__)
+from aegis_llm.logs import log_crash
 
 # Failures of a single attempt are absent, because the orchestrator turns them into
 # ALL_DEPLOYMENTS_FAILED. Problems with the gateway's own credentials or settings are
@@ -39,12 +38,6 @@ def error_response(
 ) -> ErrorResponse:
     error = ErrorBody(code=kind, message=MESSAGES[kind], details=list(details))
     return ErrorResponse(error=error)
-
-
-def log_failure(error: GatewayError) -> None:
-    # Only the cause's type: its text may quote a prompt or a credential.
-    cause = type(error.__cause__).__name__ if error.__cause__ else "none"
-    _logger.error("Request failed: %s (cause: %s)", error.kind, cause)
 
 
 def _body(kind: ErrorKind, details: Sequence[ErrorDetail] = ()) -> dict[str, Any]:
@@ -76,8 +69,6 @@ def error_responses() -> dict[int | str, dict[str, Any]]:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(GatewayError)
     async def handle_gateway_error(_: Request, error: GatewayError) -> JSONResponse:
-        if _STATUS_BY_KIND[error.kind].is_server_error:
-            log_failure(error)
         return _respond(error.kind)
 
     @app.exception_handler(RequestValidationError)
@@ -107,7 +98,32 @@ def install_error_handlers(app: FastAPI) -> None:
             _body(ErrorKind.INVALID_REQUEST, details), status, error.headers
         )
 
-    @app.exception_handler(Exception)
-    async def handle_unexpected_error(_: Request, error: Exception) -> JSONResponse:
-        # Starlette re-raises the exception afterwards, so the server logs it.
-        return _respond(ErrorKind.INTERNAL)
+
+class CrashMiddleware:
+    """Logs and answers unexpected exceptions, and lets none of them escape.
+
+    An exception handler would not do: Starlette re-raises the exception afterwards,
+    and the server then logs its message, which may hold private data.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        started = False
+
+        async def watched_send(message: Message) -> None:
+            nonlocal started
+            started = True
+            await send(message)
+
+        try:
+            await self._app(scope, receive, watched_send)
+        except Exception as error:
+            log_crash(error)
+            # Otherwise the server closes the connection of the unfinished response.
+            if not started:
+                await _respond(ErrorKind.INTERNAL)(scope, receive, send)

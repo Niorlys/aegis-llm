@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from starlette.types import Receive, Scope, Send
 
 from aegis_llm.api.disconnects import cancel_on_disconnect
-from aegis_llm.api.errors import error_response, log_failure
+from aegis_llm.api.errors import error_response
 from aegis_llm.api.schemas import (
     ErrorResponse,
     TextDeltaData,
@@ -91,7 +91,6 @@ class EventStreamResponse(Response):
         except GatewayError as error:
             if not started:
                 raise
-            log_failure(error)
             await _send_chunk(send, _encode_error(error.kind))
         await send({"type": "http.response.body", "body": b"", "more_body": False})
 
