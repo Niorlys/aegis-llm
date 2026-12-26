@@ -2,6 +2,26 @@
 
 A multi-layer LLM gateway with fallback routing across OpenAI and Gemini. Early development: it generates text over HTTP, complete or streamed, without client authentication yet.
 
+## What it supports
+
+Aegis has one operation so far: `text_generation`, which turns a text prompt into text. Clients choose how to receive the answer:
+
+| Delivery mode | How to ask for it | What arrives | OpenAI | Gemini |
+| --- | --- | --- | --- | --- |
+| `single` | The default | The complete answer as JSON | Yes | Yes |
+| `stream` | `"stream": true` | The text [while it is generated](#stream-the-answer) | Yes | Yes |
+
+A request can contain:
+
+| Field | Meaning |
+| --- | --- |
+| `model` | Required. A name from `GET /v1/models`, not a provider's model name. |
+| `prompt` | Required. Up to 100,000 characters. |
+| `max_output_tokens` | From 16 to 16,384. The default is 4,096. |
+| `stream` | `true` or `false`, which is the default. |
+
+**Anything else is rejected**, never silently ignored. That includes system prompts, earlier messages of a conversation, images, tools and settings such as `temperature`.
+
 ## Install
 
 Aegis requires Python 3.14 or later. Run all commands from the repository root.
@@ -40,6 +60,21 @@ Then replace the placeholder keys in `.env`. Git ignores that file.
 
 [aegis.toml](aegis.toml) defines the models that clients can use, and which deployments serve them. Set `AEGIS_CONFIG` to use a different file.
 
+Aegis tries the deployments of a model in order of `priority`, lowest number first, and skips those that do not list the requested delivery mode in their `capabilities`.
+
+To change the time limits, add these settings at the top of `aegis.toml`, above `[routes.chat]`. The values shown are the defaults:
+
+```toml
+# The whole request, including fallback
+request_timeout_seconds = 60
+# One attempt at a complete answer. Must be shorter than the whole request
+attempt_timeout_seconds = 25
+# The first text of a stream. Must not be longer than an attempt
+ttft_timeout_seconds = 20
+```
+
+Once a stream's first text has arrived, only the limit for the whole request applies. Models that reason before they answer can need most of the time for the first text.
+
 ## Run
 
 ```bash
@@ -53,6 +88,8 @@ curl http://127.0.0.1:8000/v1/models
 curl http://127.0.0.1:8000/v1/text-generations \
   --json '{"model": "chat", "prompt": "Write a haiku about the sea."}'
 ```
+
+The answer's `finish_reason` is `stop` if it is complete, `length` if the token limit cut it off, or `refusal` if the model declined.
 
 Before exposing the server beyond your machine, read the [known gaps](#known-gaps).
 
@@ -83,6 +120,28 @@ data: {"finish_reason":"stop","usage":{"input_tokens":12,"output_tokens":48}}
 | `error` | The answer was interrupted. Always the last event, with the same `error` object as other failures. |
 
 **Check that `end` arrives.** If the stream stops without it, treat the text as partial. Failures before the first event are ordinary JSON errors with their usual status code.
+
+### Handle errors
+
+Every error has the same shape. Base your error handling on `code`, because the wording of `message` may change:
+
+```json
+{"error": {"code": "unknown_model", "message": "The requested model does not exist.", "details": []}}
+```
+
+| Status | `code` | What to do |
+| --- | --- | --- |
+| 404 | `unknown_model` | Use a name from `GET /v1/models`. |
+| 422 | `invalid_request` | Correct the request. `details` names the fields if Aegis found the problem, and is empty if the provider did. |
+| 422 | `unsupported_capability` | Choose another delivery mode or model. |
+| 500 | `provider_authentication`, `misconfigured_deployment` | The operator must correct a key or the configuration. |
+| 500 | `internal` | Report it, with the `X-Request-ID` header. |
+| 503 | `all_deployments_failed` | Try again later. |
+| 504 | `deadline_exceeded` | Try again, or ask for a shorter answer. |
+
+Aegis falls back to the next deployment after a timeout, a connection failure, a provider outage or a rate limit. Other failures end the request, because another provider would not solve them or would hide a mistake.
+
+An `error` event inside a stream has the same shape, but the status is already 200. Its `code` can also name the provider's failure: `timeout`, `connection`, `upstream_unavailable` or `rate_limited`.
 
 ## Circuit breaker
 
