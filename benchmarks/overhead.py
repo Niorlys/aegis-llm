@@ -5,13 +5,7 @@ Client, gateway and provider are separate processes on this machine.
 """
 
 import asyncio
-import os
-import socket
-import subprocess
-import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median, quantiles
@@ -21,12 +15,12 @@ from typing import Any
 import httpx2
 
 from fake_provider import PIECES
+from servers import server
 
 # Calls started per second, and how many to measure at each rate.
 CALLS_BY_RATE = {10: 48, 50: 200, 200: 600}
 # Direct and gateway calls alternate this often, so that both see the same noise.
 ROUNDS = 4
-STARTUP_SECONDS = 20
 PROMPT = "Write a haiku about the sea."
 TEXT = "".join(PIECES)
 
@@ -152,44 +146,11 @@ async def compare(direct: Target, gateway: Target) -> None:
             print(row(name, rate, *total), flush=True)
 
 
-@contextmanager
-def server(app: str, log: Path, *options: str, **env: str) -> Iterator[str]:
-    """Run an app with Uvicorn on a free port, and yield its URL."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    command = [sys.executable, "-m", "uvicorn", app, "--port", str(port), *options]
-    with log.open("w") as output:
-        process = subprocess.Popen(
-            command, env=os.environ | env, stdout=output, stderr=output
-        )
-        try:
-            _wait_until_ready(process, port, log)
-            yield f"http://127.0.0.1:{port}"
-        finally:
-            process.terminate()
-            process.wait()
-
-
-def _wait_until_ready(process: subprocess.Popen[bytes], port: int, log: Path) -> None:
-    started = perf_counter()
-    while process.poll() is None and perf_counter() - started < STARTUP_SECONDS:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
-        except OSError:
-            continue
-        return
-    raise RuntimeError(f"The server did not start:\n{log.read_text()}")
-
-
 def main() -> None:
     with tempfile.TemporaryDirectory() as folder:
         files = Path(folder)
         config = files / "aegis.toml"
-        here = str(Path(__file__).parent)
-        with server(
-            "fake_provider:app", files / "provider.log", "--app-dir", here
-        ) as provider_url:
+        with server("fake_provider:app", files / "provider.log") as provider_url:
             config.write_text(CONFIG.format(url=provider_url))
             with server(
                 "aegis_llm.api.app:create_app_from_environment",
@@ -198,7 +159,6 @@ def main() -> None:
                 AEGIS_CONFIG=str(config),
                 # Not a real key. The configuration names only the fake provider.
                 OPENAI_API_KEY="fake",
-                NO_PROXY="127.0.0.1",
             ) as gateway_url:
                 direct = Target(
                     f"{provider_url}/v1/responses",

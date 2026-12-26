@@ -215,6 +215,38 @@ What the numbers leave out:
 - **The gateway's limit.** 200 calls per second is the highest rate tested, with one server process. It is not the maximum.
 - **Failures.** Nothing falls back here.
 
+## Outage demo
+
+Watch Aegis survive an outage of its main provider. The demo takes about 10 seconds, needs no API keys and costs nothing, because both providers are local fakes:
+
+```bash
+uv run python benchmarks/outage_demo.py
+```
+
+```text
+1. Both providers work
+   Call  1: 0.06 s  Hello from OpenAI  (OpenAI: success)
+   Call  2: 0.00 s  Hello from OpenAI  (OpenAI: success)
+
+2. OpenAI stops answering, so each call waits before falling back
+   Call  3: 1.04 s  Hello from Gemini  (OpenAI: timeout)
+   Call  4: 1.01 s  Hello from Gemini  (OpenAI: timeout)
+   Call  5: 1.01 s  Hello from Gemini  (OpenAI: timeout)
+
+3. After 3 failures, Aegis stops asking OpenAI
+   Call  6: 0.01 s  Hello from Gemini  (OpenAI: skipped)
+   Call  7: 0.01 s  Hello from Gemini  (OpenAI: skipped)
+   Call  8: 0.00 s  Hello from Gemini  (OpenAI: skipped)
+
+4. OpenAI recovers, and its 3-second pause ends
+   Call  9: 0.01 s  Hello from OpenAI  (OpenAI: success)
+   Call 10: 0.00 s  Hello from OpenAI  (OpenAI: success)
+```
+
+It ends with the gateway's [metrics](#metrics) for the same calls. Every step checks its own result, so the demo stops with an error if Aegis behaves differently.
+
+The time limits are much shorter than the defaults. With those, a silent provider delays each call by 25 seconds until the fifth failure pauses it for 30 seconds.
+
 ## Known gaps
 
 - **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. They can also read `/metrics`, which reveals your deployment names and traffic. Keep the server on a trusted network.

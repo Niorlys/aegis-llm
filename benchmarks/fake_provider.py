@@ -27,7 +27,7 @@ async def _wait_until(time: float) -> None:
         await asyncio.sleep(0)
 
 
-def _response(status: str, text: str) -> dict[str, Any]:
+def openai_response(status: str, text: str) -> dict[str, Any]:
     content = {"type": "output_text", "text": text, "annotations": []}
     message = {
         "id": "msg_1",
@@ -59,7 +59,7 @@ def _event(type_: str, number: int, **data: Any) -> str:
 
 
 async def _events(started: float) -> AsyncIterator[str]:
-    yield _event("response.created", 0, response=_response("in_progress", ""))
+    yield _event("response.created", 0, response=openai_response("in_progress", ""))
     first_text = started + THINKING_SECONDS
     for number, piece in enumerate(PIECES):
         await _wait_until(first_text + number * SECONDS_BETWEEN_PIECES)
@@ -75,7 +75,7 @@ async def _events(started: float) -> AsyncIterator[str]:
     yield _event(
         "response.completed",
         len(PIECES) + 1,
-        response=_response("completed", "".join(PIECES)),
+        response=openai_response("completed", "".join(PIECES)),
     )
 
 
@@ -85,4 +85,4 @@ async def respond(request: Request) -> Response:
     if (await request.json()).get("stream"):
         return StreamingResponse(_events(started), media_type="text/event-stream")
     await _wait_until(started + THINKING_SECONDS)
-    return JSONResponse(_response("completed", "".join(PIECES)))
+    return JSONResponse(openai_response("completed", "".join(PIECES)))
