@@ -9,7 +9,8 @@ from aegis_llm.constants import TEMPORARY_ERRORS, DeliveryMode, ErrorKind
 from aegis_llm.errors import GatewayError
 from aegis_llm.executor import Executor
 from aegis_llm.logs import LogEvent, Measurement, measured
-from aegis_llm.models import InferenceEvent, InferenceRequest, InferenceResult
+from aegis_llm.metrics import FALLBACKS, REQUESTS
+from aegis_llm.models import InferenceEvent, InferenceRequest, InferenceResult, TextEnd
 from aegis_llm.router import Router
 
 
@@ -36,6 +37,8 @@ class Orchestrator:
                     last_error = error
                 else:
                     measurement.succeed()
+                    if last_error:
+                        FALLBACKS.labels(request.model).inc()
                     return result
             raise GatewayError(ErrorKind.ALL_DEPLOYMENTS_FAILED) from last_error
 
@@ -59,6 +62,13 @@ class Orchestrator:
         with self._measured(request) as measurement:
             deadline = self._deadline()
             last_error: GatewayError | None = None
+
+            def observe(event: InferenceEvent) -> None:
+                measurement.observe(event)
+                # A backup that fails midway has not rescued the request.
+                if last_error and isinstance(event, TextEnd):
+                    FALLBACKS.labels(request.model).inc()
+
             for deployment in self._router.select(request):
                 async with aclosing(
                     self._executor.stream(deployment, request, deadline)
@@ -70,10 +80,10 @@ class Orchestrator:
                             raise
                         last_error = error
                         continue
-                    measurement.observe(first)
+                    observe(first)
                     yield first
                     async for event in events:
-                        measurement.observe(event)
+                        observe(event)
                         yield event
                     return
             raise GatewayError(ErrorKind.ALL_DEPLOYMENTS_FAILED) from last_error
@@ -84,6 +94,7 @@ class Orchestrator:
         return measured(
             LogEvent.REQUEST,
             logging.ERROR,
+            REQUESTS,
             # An unknown name is the client's own text, which could be anything.
             model=request.model if self._router.has_model(request.model) else None,
             operation=request.input.operation,

@@ -3,6 +3,7 @@
 import logging
 
 from aegis_llm.logs import LogEvent, log_event
+from aegis_llm.metrics import CIRCUIT_OPEN
 
 
 class CircuitBreaker:
@@ -29,6 +30,8 @@ class CircuitBreaker:
         self._paused_until = 0.0
         # Whether an attempt is finding out if the deployment has recovered.
         self._trying = False
+        self._open_gauge = CIRCUIT_OPEN.labels(deployment_id)
+        self._open_gauge.set(0)
 
     def start(self, now: float) -> int | None:
         """Return the generation of a new attempt, or None if it must not start.
@@ -64,6 +67,7 @@ class CircuitBreaker:
             self._trying = False
             self._generation += 1
             self._paused_until = now + self._pause_seconds
+            self._open_gauge.set(1)
             log_event(
                 LogEvent.CIRCUIT_OPENED,
                 logging.WARNING,
@@ -78,4 +82,5 @@ class CircuitBreaker:
     def _end_trial(self) -> None:
         """Note that the deployment works again."""
         self._trying = False
+        self._open_gauge.set(0)
         log_event(LogEvent.CIRCUIT_CLOSED, deployment=self._deployment_id)

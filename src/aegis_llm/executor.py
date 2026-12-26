@@ -10,6 +10,7 @@ from aegis_llm.circuit_breaker import CircuitBreaker
 from aegis_llm.constants import TEMPORARY_ERRORS, ErrorKind
 from aegis_llm.errors import GatewayError
 from aegis_llm.logs import LogEvent, Measurement, log_event, measured
+from aegis_llm.metrics import ATTEMPTS, ATTEMPTS_SKIPPED
 from aegis_llm.models import (
     Deployment,
     InferenceEvent,
@@ -94,7 +95,9 @@ class Executor:
 
 
 def _measured_attempt(deployment: Deployment) -> AbstractContextManager[Measurement]:
-    return measured(LogEvent.ATTEMPT, logging.WARNING, deployment=deployment.id)
+    return measured(
+        LogEvent.ATTEMPT, logging.WARNING, ATTEMPTS, deployment=deployment.id
+    )
 
 
 @contextmanager
@@ -114,6 +117,7 @@ def _guarded(
     generation = breaker.start(now)
     if generation is None:
         log_event(LogEvent.ATTEMPT_SKIPPED, deployment=deployment.id)
+        ATTEMPTS_SKIPPED.labels(deployment.id).inc()
         raise GatewayError(ErrorKind.UPSTREAM_UNAVAILABLE)
     try:
         yield generation

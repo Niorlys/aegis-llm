@@ -7,7 +7,8 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, cast
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from aegis_llm.api.disconnects import cancel_on_disconnect
 from aegis_llm.api.errors import (
@@ -59,6 +60,12 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.add_middleware(CrashMiddleware)
     app.add_middleware(RequestIdMiddleware)
     models = _list_models(config)
+
+    # For operators, so it is not part of the documented API. Not async, so FastAPI
+    # uses a separate thread: building a long page would hold up other requests.
+    @app.get("/metrics", include_in_schema=False)
+    def show_metrics() -> Response:
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/v1/models", summary="List the available models")
     async def list_models() -> ModelList:

@@ -11,6 +11,7 @@ dependencies = [
     "google-genai>=3.12.0",
     "httpx2>=2.18.1",
     "openai>=3.74.1",
+    "prometheus-client>=0.27.0",
     "pydantic>=2.14.4",
     "uvicorn>=0.58.0",
 ]
@@ -38,7 +39,7 @@ dev = [
 ]
 
 [tool.ruff]
-src = ["src", "tests/unit", "tests/contract"]
+src = ["src", "tests/unit", "tests/contract", "benchmarks"]
 
 [tool.ruff.lint]
 select = [
@@ -53,6 +54,6 @@ select = [
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
-mypy_path = "src:tests/unit:tests/contract:tests/live"
+files = ["src", "tests", "benchmarks"]
+mypy_path = "src:benchmarks:tests/unit:tests/contract:tests/live"
 explicit_package_bases = true

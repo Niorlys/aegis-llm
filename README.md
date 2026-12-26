@@ -145,9 +145,79 @@ The server writes one JSON object per line to standard error. A request that fel
 
 Prompts, answers, API keys and provider messages are never logged. Requests rejected before they reach the gateway, such as those with an invalid body, appear only in the web server's own access log, which is plain text and has no request ID.
 
+## Metrics
+
+`GET /metrics` shows the same measurements added up since the server started, in the format that [Prometheus](https://prometheus.io) collects. Use the logs to investigate one request, and the metrics to see trends.
+
+```bash
+curl http://127.0.0.1:8000/metrics
+```
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `aegis_request_duration_seconds` | `model`, `operation`, `delivery_mode`, `outcome` | Time until a request ended. |
+| `aegis_request_ttft_seconds` | `model`, `operation`, `delivery_mode` | Time to the first text of a stream. |
+| `aegis_attempt_duration_seconds` | `deployment`, `outcome` | Time until a call to one deployment ended. |
+| `aegis_attempt_ttft_seconds` | `deployment` | Time to the first text of one streamed call. |
+| `aegis_fallbacks_total` | `model` | Requests that a backup answered completely, after another deployment failed or was skipped. |
+| `aegis_attempts_skipped_total` | `deployment` | Calls not made, because the circuit was open. |
+| `aegis_circuit_open` | `deployment` | 1 from the moment a deployment is paused until it answers again, otherwise 0. |
+| `aegis_crashes_total` | | Failures of the API itself, which are bugs in Aegis. |
+
+Each metric that measures time also counts, in the series ending in `_count`. `outcome` has the same values as in the logs. For example, in Prometheus:
+
+```promql
+# Share of requests that did not succeed
+# "or vector(0)" keeps it working when nothing has succeeded yet
+1 - (sum(rate(aegis_request_duration_seconds_count{outcome="success"}[5m])) or vector(0)) / sum(rate(aegis_request_duration_seconds_count[5m]))
+
+# Why attempts fail, per deployment
+sum by (deployment, outcome) (rate(aegis_attempt_duration_seconds_count{outcome!="success"}[5m]))
+
+# Time to first text that 95% of streams stay under
+histogram_quantile(0.95, sum by (le) (rate(aegis_request_ttft_seconds_bucket[5m])))
+```
+
+- **Requests rejected before the gateway are not counted**, such as those with an invalid body.
+- **`model` is empty for unknown models**, because the name is the client's own text.
+- **Each server process counts separately.** With several Uvicorn workers, every visit shows only one of them.
+
+## Benchmark
+
+How much delay does Aegis add? On an Apple M4 with Python 3.14, between 1 and 4 milliseconds per call:
+
+| Measured | Calls per second | Direct | Aegis | Added | Added (p95) |
+| --- | --- | --- | --- | --- | --- |
+| Complete answer | 10 | 102.3 | 106.0 | 3.7 | 4.1 |
+| First text of a stream | 10 | 100.3 | 101.4 | 1.1 | 1.4 |
+| Whole stream | 10 | 138.4 | 139.6 | 1.2 | 1.7 |
+| Complete answer | 50 | 101.8 | 105.3 | 3.5 | 4.4 |
+| First text of a stream | 50 | 100.3 | 101.3 | 1.0 | 1.3 |
+| Whole stream | 50 | 138.4 | 139.5 | 1.1 | 1.3 |
+| Complete answer | 200 | 100.5 | 101.4 | 0.9 | 1.0 |
+| First text of a stream | 200 | 100.4 | 101.6 | 1.2 | 1.3 |
+| Whole stream | 200 | 138.5 | 139.8 | 1.3 | 1.4 |
+
+Times are medians in milliseconds. The last column is the difference between the 95th percentiles, which shows how the slowest calls compare.
+
+To repeat it, which takes about a minute, needs no API keys and costs nothing:
+
+```bash
+uv run python benchmarks/overhead.py
+```
+
+The same HTTP client calls a fake provider directly and through Aegis, in turns. The provider always takes 100 ms to start answering, and streams 20 pieces of text 2 ms apart. Close other programs first, because they affect the result.
+
+What the numbers leave out:
+
+- **Your network.** Client, gateway and provider run on one machine. A gateway elsewhere adds the travel time to it.
+- **New connections.** They are opened before measuring starts.
+- **The gateway's limit.** 200 calls per second is the highest rate tested, with one server process. It is not the maximum.
+- **Failures.** Nothing falls back here.
+
 ## Known gaps
 
-- **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. Keep it on a trusted network.
+- **No client authentication.** Anyone who can reach the server can use every model and spend your provider budget. They can also read `/metrics`, which reveals your deployment names and traffic. Keep the server on a trusted network.
 - **No rate limits or budgets.** Prompt and output sizes are limited per request, but the number of requests is not.
 - **No limit on the raw request size.** The prompt limit applies only after the whole body has been read. Put a proxy with a body size limit in front of the server.
 - **No time limit on slow readers.** A client that stays connected but stops reading a stream can hold its provider connection open past the request time limit.

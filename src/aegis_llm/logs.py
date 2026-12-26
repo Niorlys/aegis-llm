@@ -16,6 +16,7 @@ from enum import StrEnum
 
 from aegis_llm.constants import ErrorKind
 from aegis_llm.errors import GatewayError
+from aegis_llm.metrics import Timings
 from aegis_llm.models import InferenceEvent, TextEnd
 
 _logger = logging.getLogger("aegis_llm")
@@ -87,14 +88,15 @@ class Measurement:
         self.outcome = outcome
         self._ended = self._clock()
 
-    def times(self) -> dict[str, float | None]:
-        ended = self._clock() if self._ended is None else self._ended
-        return {
-            "duration_seconds": self._since_start(ended),
-            "ttft_seconds": None
-            if self._first_text is None
-            else self._since_start(self._first_text),
-        }
+    @property
+    def duration_seconds(self) -> float:
+        return self._since_start(self._clock() if self._ended is None else self._ended)
+
+    @property
+    def ttft_seconds(self) -> float | None:
+        if self._first_text is None:
+            return None
+        return self._since_start(self._first_text)
 
     def _since_start(self, time: float) -> float:
         return round(time - self._started, _MILLISECOND_DIGITS)
@@ -102,9 +104,12 @@ class Measurement:
 
 @contextmanager
 def measured(
-    event: LogEvent, failure_level: int, **fields: str | None
+    event: LogEvent, failure_level: int, timings: Timings, **fields: str | None
 ) -> Iterator[Measurement]:
-    """Log how the block ended. The block itself reports success."""
+    """Log how the block ended, and add it to `timings`, which has the same fields.
+
+    The block itself reports success.
+    """
     measurement = Measurement()
     cause: str | None = None
     try:
@@ -118,14 +123,18 @@ def measured(
     finally:
         outcome = measurement.outcome
         failed = isinstance(outcome, ErrorKind) and outcome not in _CLIENT_ERRORS
+        duration_seconds = measurement.duration_seconds
+        ttft_seconds = measurement.ttft_seconds
         log_event(
             event,
             failure_level if failed else logging.INFO,
             **fields,
             outcome=outcome,
             cause=cause,
-            **measurement.times(),
+            duration_seconds=duration_seconds,
+            ttft_seconds=ttft_seconds,
         )
+        timings.record(fields, outcome, duration_seconds, ttft_seconds)
 
 
 def log_event(

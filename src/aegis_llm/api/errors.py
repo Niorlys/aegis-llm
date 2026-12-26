@@ -14,6 +14,7 @@ from aegis_llm.api.schemas import ErrorBody, ErrorDetail, ErrorResponse
 from aegis_llm.constants import ErrorKind
 from aegis_llm.errors import MESSAGES, GatewayError
 from aegis_llm.logs import log_crash
+from aegis_llm.metrics import CRASHES
 
 # Failures of a single attempt are absent, because the orchestrator turns them into
 # ALL_DEPLOYMENTS_FAILED. Problems with the gateway's own credentials or settings are
@@ -124,6 +125,7 @@ class CrashMiddleware:
             await self._app(scope, receive, watched_send)
         except Exception as error:
             log_crash(error)
+            CRASHES.inc()
             # Otherwise the server closes the connection of the unfinished response.
             if not started:
                 await _respond(ErrorKind.INTERNAL)(scope, receive, send)
