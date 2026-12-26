@@ -22,7 +22,7 @@ priority = 0
 [[deployments]]
 id = "gemini-backup"
 provider = "gemini"
-upstream_model = "gemini-3.8-flash"
+upstream_model = "gemini-3.6-flash"
 credential = "GEMINI_API_KEY"
 capabilities = [
   { operation = "text_generation", delivery_mode = "single" },

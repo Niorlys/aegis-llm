@@ -28,7 +28,7 @@ from aegis_llm.models import (
 
 # Small, inexpensive models. Update them when the providers retire them.
 OPENAI_MODEL = "gpt-6-luna"
-GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_MODEL = "gemini-3.6-flash"
 
 PROMPT = TextGenerationInput(prompt="Reply with one short greeting.")
 
