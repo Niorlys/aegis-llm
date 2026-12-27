@@ -24,7 +24,7 @@ class Orchestrator:
 
     async def run(self, request: InferenceRequest) -> InferenceResult:
         """Return the first success, trying each candidate at most once."""
-        _require_mode(request, DeliveryMode.SINGLE)
+        _validate_mode(request, DeliveryMode.SINGLE)
         with self._measured(request) as measurement:
             deadline = self._deadline()
             last_error: GatewayError | None = None
@@ -53,7 +53,7 @@ class Orchestrator:
         The first event settles the choice. A later failure is raised, and never
         continued with another model's output.
         """
-        _require_mode(request, DeliveryMode.STREAM)
+        _validate_mode(request, DeliveryMode.STREAM)
         return aclosing(self._events(request))
 
     async def _events(
@@ -105,6 +105,6 @@ class Orchestrator:
         return asyncio.get_running_loop().time() + self._request_timeout_seconds
 
 
-def _require_mode(request: InferenceRequest, mode: DeliveryMode) -> None:
+def _validate_mode(request: InferenceRequest, mode: DeliveryMode) -> None:
     if request.delivery_mode != mode:
         raise ValueError(f"Expected a request with delivery mode {mode}")
